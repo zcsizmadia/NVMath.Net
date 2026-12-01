@@ -47,6 +47,48 @@ public sealed class DirectSolverOptions
 
     /// <summary>Maximum iterative-refinement steps after the solve; 0 (default) disables refinement.</summary>
     public int RefinementSteps { get; set; }
+
+    /// <summary>Iterative-refinement tolerance; <c>null</c> (default) keeps the library default.</summary>
+    public double? RefinementTolerance { get; set; }
+
+    /// <summary>Factorisation algorithm. Default: library default.</summary>
+    public CuDssFactorizationAlg FactorizationAlgorithm { get; set; } = CuDssFactorizationAlg.Default;
+
+    /// <summary>Solve algorithm. Default: library default.</summary>
+    public CuDssSolveAlg SolveAlgorithm { get; set; } = CuDssSolveAlg.Default;
+
+    /// <summary>Matching (static pivoting) algorithm; <c>null</c> (default) keeps the library default (no matching).</summary>
+    public CuDssMatchingAlg? MatchingAlgorithm { get; set; }
+
+    /// <summary>Pivoting strategy. Default: <see cref="CuDssPivotType.Auto"/>.</summary>
+    public CuDssPivotType PivotType { get; set; } = CuDssPivotType.Auto;
+
+    /// <summary>Pivoting threshold; <c>null</c> (default) keeps the library default.</summary>
+    public double? PivotThreshold { get; set; }
+
+    /// <summary>Value that replaces too-small pivots; <c>null</c> (default) keeps the library default.</summary>
+    public double? PivotEpsilon { get; set; }
+
+    /// <summary>How the pivot epsilon is chosen. Default: library default.</summary>
+    public CuDssPivotEpsilonAlg PivotEpsilonAlgorithm { get; set; } = CuDssPivotEpsilonAlg.Default;
+
+    /// <summary>
+    /// Keep the factors in host memory and stream them to the device (hybrid memory mode), for systems whose factors
+    /// do not fit in device memory. Default: <c>false</c>. See <see cref="SparseDirectSolver{T}.HybridDeviceMemoryMin"/>.
+    /// </summary>
+    public bool HybridMemoryMode { get; set; }
+
+    /// <summary>Device memory, in bytes, that hybrid memory mode may use; <c>null</c> (default) lets cuDSS decide.</summary>
+    public long? HybridDeviceMemoryLimit { get; set; }
+
+    /// <summary>Run parts of the factorisation and solve on the host (hybrid execute mode). Default: <c>false</c>.</summary>
+    public bool HybridExecuteMode { get; set; }
+
+    /// <summary>Bitwise-reproducible results across runs, possibly slower. Default: <c>false</c>.</summary>
+    public bool DeterministicMode { get; set; }
+
+    /// <summary>Number of nested-dissection levels; <c>null</c> (default) keeps the library default.</summary>
+    public int? NestedDissectionLevels { get; set; }
 }
 
 /// <summary>
@@ -106,13 +148,7 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
             _config = CuDssNative.ConfigCreate();
             _data = CuDssNative.DataCreate(_handle);
 
-            int reordering = (int)options.Reordering;
-            CuDssNative.ConfigSet(_config, CuDssConfigParam.ReorderingAlg, &reordering, sizeof(int));
-            if (options.RefinementSteps > 0)
-            {
-                int steps = options.RefinementSteps;
-                CuDssNative.ConfigSet(_config, CuDssConfigParam.IrNSteps, &steps, sizeof(int));
-            }
+            ApplyOptions(_config, options);
 
             _matrixDesc = CuDssNative.MatrixCreateCsr(
                 matrix.Rows, matrix.Cols, matrix.NNZ,
@@ -123,6 +159,91 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
         {
             Dispose();
             throw;
+        }
+    }
+
+    // Only parameters that differ from the library defaults are set, so cuDSS keeps its own choices otherwise.
+    // cudssConfigSet checks the value size, so a wrong type fails loudly instead of being misread.
+    private static unsafe void ApplyOptions(nint config, DirectSolverOptions o)
+    {
+        void SetInt(CuDssConfigParam p, int v) => CuDssNative.ConfigSet(config, p, &v, sizeof(int));
+        void SetDouble(CuDssConfigParam p, double v) => CuDssNative.ConfigSet(config, p, &v, sizeof(double));
+        void SetLong(CuDssConfigParam p, long v) => CuDssNative.ConfigSet(config, p, &v, sizeof(long));
+
+        SetInt(CuDssConfigParam.ReorderingAlg, (int)o.Reordering);
+        if (o.RefinementSteps < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(o.RefinementSteps), "Must not be negative.");
+        }
+
+        if (o.RefinementSteps > 0)
+        {
+            SetInt(CuDssConfigParam.IrNSteps, o.RefinementSteps);
+        }
+
+        if (o.RefinementTolerance is { } tol)
+        {
+            SetDouble(CuDssConfigParam.IrTol, tol);
+        }
+
+        if (o.FactorizationAlgorithm != CuDssFactorizationAlg.Default)
+        {
+            SetInt(CuDssConfigParam.FactorizationAlg, (int)o.FactorizationAlgorithm);
+        }
+
+        if (o.SolveAlgorithm != CuDssSolveAlg.Default)
+        {
+            SetInt(CuDssConfigParam.SolveAlg, (int)o.SolveAlgorithm);
+        }
+
+        if (o.MatchingAlgorithm is { } matching)
+        {
+            SetInt(CuDssConfigParam.MatchingAlg, (int)matching);
+        }
+
+        if (o.PivotType != CuDssPivotType.Auto)
+        {
+            SetInt(CuDssConfigParam.PivotType, (int)o.PivotType);
+        }
+
+        if (o.PivotThreshold is { } threshold)
+        {
+            SetDouble(CuDssConfigParam.PivotThreshold, threshold);
+        }
+
+        if (o.PivotEpsilon is { } epsilon)
+        {
+            SetDouble(CuDssConfigParam.PivotEpsilon, epsilon);
+        }
+
+        if (o.PivotEpsilonAlgorithm != CuDssPivotEpsilonAlg.Default)
+        {
+            SetInt(CuDssConfigParam.PivotEpsilonAlg, (int)o.PivotEpsilonAlgorithm);
+        }
+
+        if (o.HybridMemoryMode)
+        {
+            SetInt(CuDssConfigParam.HybridMemoryMode, 1);
+        }
+
+        if (o.HybridDeviceMemoryLimit is { } limit)
+        {
+            SetLong(CuDssConfigParam.HybridDeviceMemoryLimit, limit);
+        }
+
+        if (o.HybridExecuteMode)
+        {
+            SetInt(CuDssConfigParam.HybridExecuteMode, 1);
+        }
+
+        if (o.DeterministicMode)
+        {
+            SetInt(CuDssConfigParam.DeterministicMode, 1);
+        }
+
+        if (o.NestedDissectionLevels is { } levels)
+        {
+            SetInt(CuDssConfigParam.NdNLevels, levels);
         }
     }
 
@@ -282,6 +403,48 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
             int count = 0;
             CuDssNative.DataGet(_handle, _data, CuDssDataParam.NPivots, &count, sizeof(int));
             return count;
+        }
+    }
+
+    /// <summary>
+    /// Numbers of positive and negative eigenvalues of A, for symmetric or Hermitian indefinite matrices; available
+    /// after <see cref="Factorize"/>.
+    /// </summary>
+    public unsafe (int Positive, int Negative) Inertia
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            int* inertia = stackalloc int[2];
+            CuDssNative.DataGet(_handle, _data, CuDssDataParam.Inertia, inertia, 2 * sizeof(int));
+            return (inertia[0], inertia[1]);
+        }
+    }
+
+    /// <summary>Number of iterative-refinement steps the last <see cref="Solve"/> performed.</summary>
+    public unsafe int RefinementStepsPerformed
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            int steps = 0;
+            CuDssNative.DataGet(_handle, _data, CuDssDataParam.IrNSteps, &steps, sizeof(int));
+            return steps;
+        }
+    }
+
+    /// <summary>
+    /// Minimum device memory, in bytes, that <see cref="DirectSolverOptions.HybridMemoryMode"/> needs; available after
+    /// <see cref="Analyze"/> when hybrid memory mode is on.
+    /// </summary>
+    public unsafe long HybridDeviceMemoryMin
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            long bytes = 0;
+            CuDssNative.DataGet(_handle, _data, CuDssDataParam.HybridDeviceMemoryMin, &bytes, sizeof(long));
+            return bytes;
         }
     }
 
