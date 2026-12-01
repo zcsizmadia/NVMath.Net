@@ -5,6 +5,7 @@ using System.Numerics;
 using NVMathNet.Fft;
 using NVMathNet.LinAlg;
 using NVMathNet.Solver;
+using NVMathNet.Tensor;
 using FftPlan = NVMathNet.Fft.Fft;
 
 namespace NVMathNet.Tests;
@@ -203,6 +204,127 @@ public sealed class NVMathPython10ParityTests
         {
             FftPlanCache.Enabled = previous;
         }
+    }
+
+    // ── TensorContraction strides / result layout (#145) ────────────────────
+
+    // Reference D[m,n] = sum_k A[m,k] B[k,n] for column-major packed A (M x K) and B (K x N).
+    private static float[,] Product(float[] a, float[] b, int m, int n, int k)
+    {
+        var d = new float[m, n];
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j < n; j++)
+            {
+                for (int p = 0; p < k; p++)
+                {
+                    d[i, j] += a[i + m * p] * b[p + k * j];
+                }
+            }
+        }
+
+        return d;
+    }
+
+    private static async Task<float[]> ContractAsync(
+        float[] a, long[] extA, float[] b, long[] extB, long[] extD, int[] modeD,
+        TensorContractionOptions options, long resultLength, float fill = 0)
+    {
+        using var dA = new DeviceBuffer<float>(a.Length);
+        using var dB = new DeviceBuffer<float>(b.Length);
+        using var dD = new DeviceBuffer<float>(resultLength);
+        dA.CopyFrom(a);
+        dB.CopyFrom(b);
+        dD.CopyFrom([.. Enumerable.Repeat(fill, (int)resultLength)]);
+        options.Blocking = true;
+        using var tc = new TensorContraction(
+            extA, [0, 2], extB, [2, 1], extD, modeD, extD, modeD, options: options);
+        await tc.PlanAsync();
+        await tc.ExecuteAsync(dA, dB, dD, dD, 1.0, 0.0);
+        return dD.ToArray();
+    }
+
+    [Test]
+    public async Task TensorContraction_ResultStrides_WriteRowMajorAndPaddedOutput()
+    {
+        const int M = 5, N = 3, K = 4;
+        var rnd = new Random(51);
+        float[] a = [.. Enumerable.Range(0, M * K).Select(_ => (float)rnd.NextDouble())];
+        float[] b = [.. Enumerable.Range(0, K * N).Select(_ => (float)rnd.NextDouble())];
+        float[,] want = Product(a, b, M, N, K);
+
+        // Row-major result through strides [N, 1] ...
+        float[] rowMajor = await ContractAsync(a, [M, K], b, [K, N], [M, N], [0, 1],
+            new TensorContractionOptions { StridesC = [N, 1] }, M * N);
+        // ... matches the packed result with permuted output modes (n, m).
+        float[] permuted = await ContractAsync(a, [M, K], b, [K, N], [N, M], [1, 0],
+            new TensorContractionOptions(), M * N);
+        for (int i = 0; i < M; i++)
+        {
+            for (int j = 0; j < N; j++)
+            {
+                await Assert.That(Math.Abs(rowMajor[i * N + j] - want[i, j])).IsLessThan(1e-4f);
+                await Assert.That(permuted[i * N + j]).IsEqualTo(rowMajor[i * N + j]);
+            }
+        }
+
+        // Column-major with a padded leading dimension: the padding rows are untouched.
+        const int Ld = M + 3;
+        float[] padded = await ContractAsync(a, [M, K], b, [K, N], [M, N], [0, 1],
+            new TensorContractionOptions { StridesC = [1, Ld] }, Ld * N, fill: -7f);
+        for (int j = 0; j < N; j++)
+        {
+            for (int i = 0; i < Ld; i++)
+            {
+                float expected = i < M ? want[i, j] : -7f;
+                await Assert.That(Math.Abs(padded[i + Ld * j] - expected)).IsLessThan(1e-4f);
+            }
+        }
+    }
+
+    [Test]
+    public async Task TensorContraction_InputStrides_ReadSubTensor()
+    {
+        const int M = 4, N = 2, K = 3, LdA = 7;
+        var rnd = new Random(61);
+        float[] full = [.. Enumerable.Range(0, LdA * K).Select(_ => (float)rnd.NextDouble())];
+        float[] b = [.. Enumerable.Range(0, K * N).Select(_ => (float)rnd.NextDouble())];
+        float[] packedA = new float[M * K];
+        for (int p = 0; p < K; p++)
+        {
+            for (int i = 0; i < M; i++)
+            {
+                packedA[i + M * p] = full[i + LdA * p]; // top M rows of the LdA x K matrix
+            }
+        }
+
+        float[,] want = Product(packedA, b, M, N, K);
+        float[] got = await ContractAsync(full, [M, K], b, [K, N], [M, N], [0, 1],
+            new TensorContractionOptions { StridesA = [1, LdA] }, M * N);
+        for (int i = 0; i < M; i++)
+        {
+            for (int j = 0; j < N; j++)
+            {
+                await Assert.That(Math.Abs(got[i + M * j] - want[i, j])).IsLessThan(1e-4f);
+            }
+        }
+    }
+
+    [Test]
+    public async Task TensorContraction_InvalidStridesOrUndersizedBuffer_Throws()
+    {
+        await Assert.That(() => new TensorContraction(
+            [4, 3], [0, 2], [3, 2], [2, 1], [4, 2], [0, 1], [4, 2], [0, 1],
+            options: new TensorContractionOptions { StridesC = [1] })).Throws<ArgumentException>();
+
+        using var tc = new TensorContraction(
+            [4, 3], [0, 2], [3, 2], [2, 1], [4, 2], [0, 1], [4, 2], [0, 1],
+            options: new TensorContractionOptions { StridesC = [1, 10] });
+        tc.Plan();
+        using var a = new DeviceBuffer<float>(12);
+        using var b = new DeviceBuffer<float>(6);
+        using var small = new DeviceBuffer<float>(8); // packed size, but the strided layout spans 1 + 3 + 10 = 14
+        await Assert.That(async () => await tc.ExecuteAsync(a, b, small, small)).Throws<ArgumentException>();
     }
 
     // ── Fft.EstimateWorkspaceSize (nvmath.fft.estimate_workspace_size) ──────
