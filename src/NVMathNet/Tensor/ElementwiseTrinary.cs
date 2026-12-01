@@ -17,7 +17,7 @@ namespace NVMathNet.Tensor;
 /// Workflow:
 /// <list type="number">
 ///   <item><description>Construct with tensor descriptors and operator choices.</description></item>
-///   <item><description>Call <see cref="ExecuteAsync"/> to perform the operation.</description></item>
+///   <item><description>Call <see cref="ExecuteAsync(nint, nint, nint, nint, double, double, double, CancellationToken)"/> to perform the operation.</description></item>
 ///   <item><description>Dispose (or use <c>await using</c>) to free CUDA resources.</description></item>
 /// </list>
 /// </summary>
@@ -35,6 +35,7 @@ public sealed class ElementwiseTrinary : IAsyncDisposable, IDisposable
     private readonly CudaStream _ownedStream;
     private readonly bool _streamOwned;
     private readonly TensorContractionOptions _options;
+    private readonly bool _complexData;
 
     /// <summary>
     /// Creates an element-wise trinary operation descriptor.
@@ -85,6 +86,7 @@ public sealed class ElementwiseTrinary : IAsyncDisposable, IDisposable
         _streamOwned = stream is null;
 
         var nativeType = (CudaDataType)(int)dataType;
+        _complexData = TensorScalars.IsComplex(nativeType);
         _computeDesc = TensorContraction.ResolveComputeDesc(dataType);
 
         _handle = CuTensorNative.Create();
@@ -128,9 +130,19 @@ public sealed class ElementwiseTrinary : IAsyncDisposable, IDisposable
     /// <param name="beta">Scalar multiplier for B. Default: 1.</param>
     /// <param name="gamma">Scalar multiplier for C. Default: 1.</param>
     /// <param name="ct">Cancellation token.</param>
-    public async Task ExecuteAsync(
+    public Task ExecuteAsync(
         nint pA, nint pB, nint pC, nint pD,
         double alpha = 1.0, double beta = 1.0, double gamma = 1.0,
+        CancellationToken ct = default) =>
+        ExecuteAsync(pA, pB, pC, pD, new Complex(alpha, 0), new Complex(beta, 0), new Complex(gamma, 0), ct);
+
+    /// <summary>
+    /// Asynchronously computes the operation with complex scalars. A non-zero imaginary part requires a complex data
+    /// type (<see cref="TensorDataType.Complex64"/> or <see cref="TensorDataType.Complex128"/>).
+    /// </summary>
+    public async Task ExecuteAsync(
+        nint pA, nint pB, nint pC, nint pD,
+        Complex alpha, Complex beta, Complex gamma,
         CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -145,7 +157,13 @@ public sealed class ElementwiseTrinary : IAsyncDisposable, IDisposable
     /// <inheritdoc cref="ExecuteAsync(nint, nint, nint, nint, double, double, double, CancellationToken)"/>
     public void Execute(
         nint pA, nint pB, nint pC, nint pD,
-        double alpha = 1.0, double beta = 1.0, double gamma = 1.0)
+        double alpha = 1.0, double beta = 1.0, double gamma = 1.0) =>
+        Execute(pA, pB, pC, pD, new Complex(alpha, 0), new Complex(beta, 0), new Complex(gamma, 0));
+
+    /// <summary>Synchronously computes the operation with complex scalars.</summary>
+    public void Execute(
+        nint pA, nint pB, nint pC, nint pD,
+        Complex alpha, Complex beta, Complex gamma)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         RunEwTrinary(pA, pB, pC, pD, alpha, beta, gamma);
@@ -162,14 +180,21 @@ public sealed class ElementwiseTrinary : IAsyncDisposable, IDisposable
         CancellationToken ct = default) where T : unmanaged, INumberBase<T>
         => ExecuteAsync(a.PointerAsInt, b.PointerAsInt, c.PointerAsInt, d.PointerAsInt, alpha, beta, gamma, ct);
 
-    private unsafe void RunEwTrinary(nint pA, nint pB, nint pC, nint pD, double alpha, double beta, double gamma)
+    /// <inheritdoc cref="ExecuteAsync(nint, nint, nint, nint, Complex, Complex, Complex, CancellationToken)"/>
+    public Task ExecuteAsync<T>(
+        DeviceBuffer<T> a, DeviceBuffer<T> b, DeviceBuffer<T> c, DeviceBuffer<T> d,
+        Complex alpha, Complex beta, Complex gamma,
+        CancellationToken ct = default) where T : unmanaged, INumberBase<T>
+        => ExecuteAsync(a.PointerAsInt, b.PointerAsInt, c.PointerAsInt, d.PointerAsInt, alpha, beta, gamma, ct);
+
+    private unsafe void RunEwTrinary(nint pA, nint pB, nint pC, nint pD, Complex alpha, Complex beta, Complex gamma)
     {
         Span<byte> aStore = stackalloc byte[AlignedScalar.StorageSize];
         Span<byte> bStore = stackalloc byte[AlignedScalar.StorageSize];
         Span<byte> gStore = stackalloc byte[AlignedScalar.StorageSize];
-        byte* a = TensorScalars.Store(aStore, alpha, _computeDesc);
-        byte* b = TensorScalars.Store(bStore, beta, _computeDesc);
-        byte* g = TensorScalars.Store(gStore, gamma, _computeDesc);
+        byte* a = TensorScalars.Store(aStore, alpha, _computeDesc, _complexData);
+        byte* b = TensorScalars.Store(bStore, beta, _computeDesc, _complexData);
+        byte* g = TensorScalars.Store(gStore, gamma, _computeDesc, _complexData);
         CuTensorNative.ElementwiseTrinaryExecute(
             _handle, _plan,
             a, (void*)pA,
