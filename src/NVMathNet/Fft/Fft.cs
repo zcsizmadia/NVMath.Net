@@ -44,6 +44,7 @@ public sealed class Fft : IAsyncDisposable, IDisposable
     private Workspace _workspace;
     private Workspace _c2rScratch;     // C2R only: cuFFT overwrites the input of out-of-place C2R transforms
     private nuint  _c2rInputBytes;
+    private bool   _c2rScratchAllocated;
     private nint   _blas;             // lazily created, only for output normalization
     private long   _signalSize;        // N: product of the transform-axis lengths
     private long   _outputElements;    // output elements across the whole batch
@@ -248,8 +249,7 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         if (_fftType == FftType.C2R)
         {
             int complexBytes = _doublePrecision ? 16 : 8;
-            _c2rInputBytes = (nuint)(batchSize * Product(inDims) * complexBytes);
-            _c2rScratch = new Workspace(_c2rInputBytes);
+            _c2rInputBytes = (nuint)(batchSize * Product(inDims) * complexBytes); // allocated on first execution
         }
 
         NVMathLog.Debug("Fft", () => $"Planned {_fftType} shape [{string.Join(", ", _shape)}] axes [{string.Join(", ", _axes)}]: batch {batchSize}, workspace {_workspaceSize} bytes.");
@@ -308,6 +308,36 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         _outputPtr = outputPtr;
     }
 
+    /// <summary>
+    /// Forgets the operand pointers set with <see cref="ResetOperand"/> and frees the internal input copy that
+    /// complex-to-real plans keep, while keeping the plan and its work area. Waits for queued work first. Call
+    /// <see cref="ResetOperand"/> before the next execution. Calling it again, or before any operands were set, does
+    /// nothing.
+    /// </summary>
+    public void ReleaseOperands()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_inputPtr == 0 && _outputPtr == 0 && !_c2rScratchAllocated)
+        {
+            NVMathLog.Debug("Fft", () => "ReleaseOperands: no operands to release.");
+            return;
+        }
+
+        _ownedStream.Synchronize(); // queued work may still read the operands or the input copy
+        _inputPtr = 0;
+        _outputPtr = 0;
+        FreeC2RScratch();
+    }
+
+    private void FreeC2RScratch()
+    {
+        if (_c2rScratchAllocated)
+        {
+            _c2rScratch.Dispose();
+            _c2rScratchAllocated = false;
+        }
+    }
+
     // ── Execute ───────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -355,10 +385,22 @@ public sealed class Fft : IAsyncDisposable, IDisposable
 
     private unsafe void LaunchKernel(FftDirection direction)
     {
+        // A null pointer would make cuFFT fault and leave the CUDA context in a sticky error state.
+        if (_inputPtr == 0 || (!_options.InPlace && _outputPtr == 0))
+        {
+            throw new InvalidOperationException("No operands are set: call ResetOperand() before Execute.");
+        }
+
         void* inp = (void*)_inputPtr;
         void* out_ = _options.InPlace ? inp : (void*)_outputPtr;
         if (_c2rInputBytes > 0)
         {
+            if (!_c2rScratchAllocated)
+            {
+                _c2rScratch = new Workspace(_c2rInputBytes);
+                _c2rScratchAllocated = true;
+            }
+
             CudaRuntime.MemcpyAsync(_c2rScratch.Pointer, inp, _c2rInputBytes, CudaMemcpyKind.DeviceToDevice, _ownedStream.Handle);
             inp = _c2rScratch.Pointer;
         }
@@ -767,11 +809,7 @@ public sealed class Fft : IAsyncDisposable, IDisposable
             _workspacePtr = 0;
         }
 
-        if (_c2rInputBytes > 0)
-        {
-            _c2rScratch.Dispose();
-            _c2rInputBytes = 0;
-        }
+        FreeC2RScratch();
 
         if (_streamOwned)
         {
