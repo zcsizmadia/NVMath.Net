@@ -45,6 +45,7 @@ public sealed class Fft : IAsyncDisposable, IDisposable
     private Workspace _c2rScratch;     // C2R only: cuFFT overwrites the input of out-of-place C2R transforms
     private nuint  _c2rInputBytes;
     private bool   _c2rScratchAllocated;
+    private static readonly ReaderWriterLockSlim _planLock = new();
     private nint   _blas;             // lazily created, only for output normalization
     private long   _signalSize;        // N: product of the transform-axis lengths
     private long   _outputElements;    // output elements across the whole batch
@@ -184,6 +185,49 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         return fft._workspaceSize;
     }
 
+    // LTO callbacks must be attached after cufftCreate and before the plan is made. A prolog loads the input element
+    // type and an epilog stores the output element type.
+    private void AttachCallbacks()
+    {
+        bool realIn = _fftType == FftType.R2C, realOut = _fftType == FftType.C2R;
+        if (_options.Prolog is { } prolog)
+        {
+            var type = (realIn, _doublePrecision) switch
+            {
+                (true, false) => CuFftCallbackType.LoadReal,
+                (true, true) => CuFftCallbackType.LoadRealDouble,
+                (false, false) => CuFftCallbackType.LoadComplex,
+                (false, true) => CuFftCallbackType.LoadComplexDouble,
+            };
+            RequireCallbackType(prolog, type, "Prolog");
+            CuFftNative.XtSetJITCallback(_plan, prolog.SymbolName, prolog.LtoIr, type, prolog.CallerInfo);
+        }
+
+        if (_options.Epilog is { } epilog)
+        {
+            var type = (realOut, _doublePrecision) switch
+            {
+                (true, false) => CuFftCallbackType.StoreReal,
+                (true, true) => CuFftCallbackType.StoreRealDouble,
+                (false, false) => CuFftCallbackType.StoreComplex,
+                (false, true) => CuFftCallbackType.StoreComplexDouble,
+            };
+            RequireCallbackType(epilog, type, "Epilog");
+            CuFftNative.XtSetJITCallback(_plan, epilog.SymbolName, epilog.LtoIr, type, epilog.CallerInfo);
+        }
+    }
+
+    private void RequireCallbackType(FftCallback callback, CuFftCallbackType required, string option)
+    {
+        if (callback.Type != required)
+        {
+            string precision = _doublePrecision ? "double" : "single";
+            throw new ArgumentException(
+                $"FftOptions.{option} is a {callback.Type} callback, but a {precision}-precision {_fftType} transform needs {required} ({FftCallback.CanonicalName(required)}).",
+                nameof(FftOptions));
+        }
+    }
+
     private void BuildPlan(bool allocate = true)
     {
         // Derive the FFT dimensions from the selected axes (validated in the constructor)
@@ -211,24 +255,53 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         }
 
         long batchSize = outer * inner;
-        if (inner == 1)
+        bool hasCallbacks = _options.Prolog is not null || _options.Epilog is not null;
+
+        // Making a plan with LTO callbacks while other plans are being made fails inside cuFFT with
+        // CUFFT_NVJITLINK_FAILURE (observed with the cuFFT of CUDA 13.2; cuFFT also JIT-links some plain plans). A
+        // reader-writer lock lets plain plans be made concurrently while a callback plan is made alone.
+        if (hasCallbacks)
         {
-            // Trailing axes: each transform is contiguous, batches are packed back-to-back.
-            _workspaceSize = CuFftNative.MakePlanMany(
-                _plan, rank, n,
-                inembed: null, istride: 1, idist: Product(inDims),
-                onembed: null, ostride: 1, odist: Product(outDims),
-                _nativeType, batchSize);
+            _planLock.EnterWriteLock();
         }
         else
         {
-            // Leading axes (outer == 1): transform elements are `inner` apart and the
-            // `inner` batches are interleaved with a distance of one element.
-            _workspaceSize = CuFftNative.MakePlanMany(
-                _plan, rank, n,
-                inembed: inDims, istride: inner, idist: 1,
-                onembed: outDims, ostride: inner, odist: 1,
-                _nativeType, batchSize);
+            _planLock.EnterReadLock();
+        }
+
+        try
+        {
+            AttachCallbacks();
+            if (inner == 1)
+            {
+                // Trailing axes: each transform is contiguous, batches are packed back-to-back.
+                _workspaceSize = CuFftNative.MakePlanMany(
+                    _plan, rank, n,
+                    inembed: null, istride: 1, idist: Product(inDims),
+                    onembed: null, ostride: 1, odist: Product(outDims),
+                    _nativeType, batchSize);
+            }
+            else
+            {
+                // Leading axes (outer == 1): transform elements are `inner` apart and the
+                // `inner` batches are interleaved with a distance of one element.
+                _workspaceSize = CuFftNative.MakePlanMany(
+                    _plan, rank, n,
+                    inembed: inDims, istride: inner, idist: 1,
+                    onembed: outDims, ostride: inner, odist: 1,
+                    _nativeType, batchSize);
+            }
+        }
+        finally
+        {
+            if (hasCallbacks)
+            {
+                _planLock.ExitWriteLock();
+            }
+            else
+            {
+                _planLock.ExitReadLock();
+            }
         }
 
         if (!allocate)
@@ -700,7 +773,9 @@ public sealed class Fft : IAsyncDisposable, IDisposable
     {
         // Cached plans run on their own private stream so they can serve any caller; the caller's stream is joined
         // with an event so work queued on it (for example the kernel producing the input) runs first.
-        string? key = FftPlanCache.Enabled ? FftPlanCache.BuildKey(planShape, axes, opts, doublePrecision) : null;
+        // Plans with device callbacks are specific to the callback code and caller info, so they are never cached.
+        bool cacheable = FftPlanCache.Enabled && opts.Prolog is null && opts.Epilog is null;
+        string? key = cacheable ? FftPlanCache.BuildKey(planShape, axes, opts, doublePrecision) : null;
         Fft? fft = key is null ? null : FftPlanCache.TryRent(key);
         fft ??= new Fft(planShape, axes, opts, key is null ? stream : null, doublePrecision);
         DeviceBuffer<TOut>? output = null;

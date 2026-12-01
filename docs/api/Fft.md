@@ -64,3 +64,31 @@ The one-shot helpers (`FftAsync`, `IFftAsync`, `RFftAsync`, `IRFftAsync`) reuse 
 | `int MaxEntries` | Idle plans kept (default 16); beyond it the least recently used plan is disposed. |
 | `int Count`, `long Hits`, `long Misses` | Observability. |
 | `void Clear()` | Disposes all idle plans (freeing their work areas) and resets the counters. |
+
+## Callbacks (`FftCallback`)
+
+Device callbacks run inside the cuFFT kernel to load each input element (`FftOptions.Prolog`) or store each output element (`FftOptions.Epilog`), like nvmath-python's `prolog` / `epilog`. They are compiled to LTO-IR and linked by cuFFT when the plan is made, so they cost no extra memory pass.
+
+```csharp
+const string source = """
+    __device__ cufftComplex scale(void* data, unsigned long long offset, void* callerInfo, void* shared)
+    {
+        cufftComplex v = ((cufftComplex*)data)[offset];
+        float s = *(float*)callerInfo;
+        v.x *= s; v.y *= s;
+        return v;
+    }
+    """;
+var prolog = FftCallback.Compile(source, "scale", CuFftCallbackType.LoadComplex, callerInfo: scaleBuffer.PointerAsInt);
+using var fft = new Fft(shape, options: new FftOptions { Prolog = prolog });
+```
+
+| Member | Description |
+|---|---|
+| `static FftCallback Compile(string source, string functionName, CuFftCallbackType type, nint callerInfo = 0, IEnumerable<string>? extraOptions = null)` | Compiles CUDA C++ to LTO-IR with NVRTC for the current device. `FftCallback.Prelude` (`cufftComplex`, `cufftDoubleComplex`, `cufftReal`, `cufftDoubleReal`) is prepended; the function may have C++ or `extern "C"` linkage. Compilation errors throw `NvrtcException` with the compiler log. |
+| `FftCallback(byte[] ltoIr, CuFftCallbackType type, nint callerInfo = 0)` | Uses LTO-IR built offline. It must define `FftCallback.CanonicalName(type)` (e.g. `cufftJITCallbackLoadComplex`) with C++ linkage. |
+| `CuFftCallbackType Type`, `string SymbolName`, `nint CallerInfo`, `WithCallerInfo(nint)` | Callback kind, linked symbol and the device pointer passed as `callerInfo`. |
+
+The callback kind must match the transform: a prolog loads the input type (real for R2C, complex otherwise) and an epilog stores the output type (real for C2R, complex otherwise), in the plan's precision; a mismatch throws `ArgumentException` when the plan is made. A C2R prolog reads from the plan's private copy of the input. Plans with callbacks are not cached by `FftPlanCache`, and they are made one at a time (cuFFT fails with `CUFFT_NVJITLINK_FAILURE` when a callback plan is made while other plans are being made).
+
+Requirements: NVRTC (`nvrtc64_130_0.dll` / `libnvrtc.so.13`) for `Compile`, and nvJitLink (`nvJitLink_130_0.dll` / `libnvJitLink.so.13`), which cuFFT loads to link the callback; both ship with the CUDA Toolkit. Name the callback through `Compile` (or use the canonical name): with any other symbol name, cuFFT generates its own wrapper, and that fails with `CUFFT_NVRTC_FAILURE` in the cuFFT of CUDA 13.2.

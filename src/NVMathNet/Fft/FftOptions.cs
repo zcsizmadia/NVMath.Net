@@ -70,6 +70,19 @@ public sealed class FftOptions
     /// </summary>
     public FftNormalization Normalization { get; set; } = FftNormalization.None;
 
+    /// <summary>
+    /// Device callback that cuFFT calls to load each input element (nvmath-python <c>prolog</c>); <c>null</c> (default)
+    /// reads the input directly. See <see cref="FftCallback"/>. Plans with callbacks are not cached by
+    /// <see cref="FftPlanCache"/>.
+    /// </summary>
+    public FftCallback? Prolog { get; set; }
+
+    /// <summary>
+    /// Device callback that cuFFT calls to store each output element (nvmath-python <c>epilog</c>); <c>null</c>
+    /// (default) writes the output directly. See <see cref="FftCallback"/>.
+    /// </summary>
+    public FftCallback? Epilog { get; set; }
+
     /// <summary>A shallow copy, so callers' options objects are never mutated or read lazily.</summary>
     internal FftOptions Clone() => (FftOptions)MemberwiseClone();
 }
