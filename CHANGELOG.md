@@ -32,6 +32,13 @@ Features and fixes mirrored from nvmath-python 0.9 / 1.0.
   epsilon, hybrid memory and execute modes, deterministic mode, nested-dissection levels and refinement tolerance.
   `SparseDirectSolver` reports `Inertia`, `RefinementStepsPerformed` and `HybridDeviceMemoryMin`. Interop: the full
   `CuDssConfigParam` enum, new algorithm enums, `CuDssReorderingAlg.None` and `CuDssNative.ConfigGet` (#143).
+- **FFT prolog/epilog callbacks**: `FftOptions.Prolog` / `Epilog` take an `FftCallback`, compiled from CUDA C++ with
+  NVRTC (`FftCallback.Compile`) or built from offline LTO-IR, and linked into the cuFFT kernel
+  (`cufftXtSetJITCallback`; nvmath-python `compile_prolog` / `compile_epilog`). Needs NVRTC and nvJitLink from the
+  CUDA Toolkit (#112).
+- `CudaDevice.ComputeCapability`; interop: `NvrtcNative`, `NvrtcException`, `CuFftNative.XtSetJITCallback`,
+  `CuFftCallbackType`, `CudaRuntime.DeviceGetAttribute`, and the missing `CuFftResult.NvJitLinkFailure` /
+  `NvshmemFailure` values.
 
 ### Fixed
 
