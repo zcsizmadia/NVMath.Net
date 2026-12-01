@@ -71,6 +71,49 @@ public sealed class NVMathPython10ParityTests
         }
     }
 
+    // ── Fft.ReleaseOperands (release_operands, #146) ─────────────────────────
+
+    [Test]
+    public async Task Fft_ExecuteWithoutOperands_Throws()
+    {
+        await using var fft = new FftPlan([64]);
+        fft.Plan();
+        await Assert.That(() => fft.Execute()).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task Fft_ReleaseOperands_KeepsPlan_AndIsRepeatable()
+    {
+        const int Rows = 4, Cols = 16;
+        var rnd = new Random(21);
+        double[] x = [.. Enumerable.Range(0, Rows * Cols).Select(_ => rnd.NextDouble())];
+        using var real = new DeviceBuffer<double>(x.Length);
+        real.CopyFrom(x);
+        using var spec = await FftPlan.RFftAsync(real, [Rows, Cols]);
+        using var output = new DeviceBuffer<double>(x.Length);
+
+        await using var fft = new FftPlan([Rows, Cols], options: new FftOptions { FftType = FftType.C2R, Blocking = true }, doublePrecision: true);
+        fft.ReleaseOperands(); // nothing set yet: no-op
+        fft.Plan();
+        fft.ResetOperand(spec.PointerAsInt, output.PointerAsInt);
+        fft.Execute(FftDirection.Inverse);
+        double[] first = output.ToArray();
+
+        fft.ReleaseOperands();
+        fft.ReleaseOperands(); // repeated: no-op
+        await Assert.That(() => fft.Execute(FftDirection.Inverse)).Throws<InvalidOperationException>();
+
+        output.Clear();
+        fft.ResetOperand(spec.PointerAsInt, output.PointerAsInt);
+        fft.Execute(FftDirection.Inverse);
+        double[] second = output.ToArray();
+        for (int i = 0; i < x.Length; i++)
+        {
+            await Assert.That(Math.Abs(second[i] - first[i])).IsLessThan(1e-12);
+            await Assert.That(Math.Abs(first[i] / (Rows * Cols) - x[i])).IsLessThan(1e-9);
+        }
+    }
+
     // ── Fft.EstimateWorkspaceSize (nvmath.fft.estimate_workspace_size) ──────
 
     [Test]
