@@ -327,6 +327,145 @@ public sealed class NVMathPython10ParityTests
         await Assert.That(async () => await tc.ExecuteAsync(a, b, small, small)).Throws<ArgumentException>();
     }
 
+    // ── Complex tensor scalars (#131) ───────────────────────────────────────
+
+    private static Complex[] RandomComplex(int n, int seed)
+    {
+        var rnd = new Random(seed);
+        return [.. Enumerable.Range(0, n).Select(_ => new Complex(rnd.NextDouble() - 0.5, rnd.NextDouble() - 0.5))];
+    }
+
+    private static async Task AssertClose(Complex[] got, Complex[] want, double tol)
+    {
+        for (int i = 0; i < want.Length; i++)
+        {
+            await Assert.That((got[i] - want[i]).Magnitude).IsLessThan(tol);
+        }
+    }
+
+    [Test]
+    public async Task TensorContraction_ComplexScalars_Complex128AndComplex64()
+    {
+        const int M = 3, N = 4, K = 5;
+        Complex[] a = RandomComplex(M * K, 71), b = RandomComplex(K * N, 72), c = RandomComplex(M * N, 73);
+        var alpha = new Complex(1.5, -2);
+        var beta = new Complex(0.25, 0.75);
+        var want = new Complex[M * N];
+        for (int i = 0; i < M; i++)
+        {
+            for (int j = 0; j < N; j++)
+            {
+                Complex s = 0;
+                for (int p = 0; p < K; p++)
+                {
+                    s += a[i + M * p] * b[p + K * j];
+                }
+
+                want[i + M * j] = alpha * s + beta * c[i + M * j];
+            }
+        }
+
+        // complex128
+        using (var dA = new DeviceBuffer<Complex>(a.Length))
+        using (var dB = new DeviceBuffer<Complex>(b.Length))
+        using (var dC = new DeviceBuffer<Complex>(c.Length))
+        {
+            dA.CopyFrom(a); dB.CopyFrom(b); dC.CopyFrom(c);
+            using var tc = new TensorContraction([M, K], [0, 2], [K, N], [2, 1], [M, N], [0, 1], [M, N], [0, 1], TensorDataType.Complex128);
+            await tc.PlanAsync();
+            await tc.ExecuteAsync(dA, dB, dC, dC, alpha, beta);
+            await AssertClose(dC.ToArray(), want, 1e-12);
+        }
+
+        // complex64, held as interleaved floats
+        static float[] Interleave(Complex[] z) => [.. z.SelectMany(v => new[] { (float)v.Real, (float)v.Imaginary })];
+        using (var dA = new DeviceBuffer<float>(2 * a.Length))
+        using (var dB = new DeviceBuffer<float>(2 * b.Length))
+        using (var dC = new DeviceBuffer<float>(2 * c.Length))
+        {
+            dA.CopyFrom(Interleave(a)); dB.CopyFrom(Interleave(b)); dC.CopyFrom(Interleave(c));
+            using var tc = new TensorContraction([M, K], [0, 2], [K, N], [2, 1], [M, N], [0, 1], [M, N], [0, 1], TensorDataType.Complex64);
+            await tc.PlanAsync();
+            await tc.ExecuteAsync(dA, dB, dC, dC, alpha, beta);
+            float[] f = dC.ToArray();
+            Complex[] got = [.. Enumerable.Range(0, M * N).Select(i => new Complex(f[2 * i], f[2 * i + 1]))];
+            await AssertClose(got, want, 1e-4);
+        }
+    }
+
+    [Test]
+    public async Task TensorOperations_ComplexScalars_Complex128()
+    {
+        const int R = 3, S = 4;
+        Complex[] a = RandomComplex(R * S, 81), c = RandomComplex(R * S, 82), e = RandomComplex(R * S, 83);
+        var alpha = new Complex(0, 1);
+        var beta = new Complex(2, -1);
+        var gamma = new Complex(-0.5, 0.5);
+        using var dA = new DeviceBuffer<Complex>(a.Length);
+        using var dC = new DeviceBuffer<Complex>(c.Length);
+        using var dE = new DeviceBuffer<Complex>(e.Length);
+        using var dD = new DeviceBuffer<Complex>(R * S);
+        dA.CopyFrom(a); dC.CopyFrom(c); dE.CopyFrom(e);
+        var opts = new TensorContractionOptions { Blocking = true };
+
+        // Permutation: B[s,r] = alpha * A[r,s]
+        using (var perm = new TensorPermutation([R, S], [0, 1], [1, 0], TensorDataType.Complex128, options: opts))
+        {
+            await perm.ExecuteAsync(dA, dD, alpha);
+            Complex[] got = dD.ToArray();
+            Complex[] want = new Complex[R * S];
+            for (int r = 0; r < R; r++)
+            {
+                for (int s = 0; s < S; s++)
+                {
+                    want[s + S * r] = alpha * a[r + R * s];
+                }
+            }
+
+            await AssertClose(got, want, 1e-12);
+        }
+
+        // Element-wise binary: D = alpha*A + gamma*C
+        using (var bin = new ElementwiseBinary([R, S], [0, 1], [R, S], [0, 1], [R, S], [0, 1], TensorDataType.Complex128, options: opts))
+        {
+            await bin.ExecuteAsync(dA, dC, dD, alpha, gamma);
+            await AssertClose(dD.ToArray(), [.. a.Select((v, i) => alpha * v + gamma * c[i])], 1e-12);
+        }
+
+        // Element-wise trinary: D = alpha*A + beta*C + gamma*E
+        using (var tri = new ElementwiseTrinary([R, S], [0, 1], [R, S], [0, 1], [R, S], [0, 1], [R, S], [0, 1], TensorDataType.Complex128, options: opts))
+        {
+            await tri.ExecuteAsync(dA, dC, dE, dD, alpha, beta, gamma);
+            await AssertClose(dD.ToArray(), [.. a.Select((v, i) => alpha * v + beta * c[i] + gamma * e[i])], 1e-12);
+        }
+
+        // Reduction over s: D[r] = alpha * sum_s A[r,s] + beta * D[r]
+        using var dR = new DeviceBuffer<Complex>(R);
+        Complex[] d0 = RandomComplex(R, 84);
+        dR.CopyFrom(d0);
+        using (var red = new TensorReduction([R, S], [0, 1], [R], [0], TensorDataType.Complex128, options: opts))
+        {
+            await red.ExecuteAsync(dA, dR, alpha, beta);
+            Complex[] want = [.. Enumerable.Range(0, R).Select(r => alpha * Enumerable.Range(0, S).Aggregate(Complex.Zero, (s, j) => s + a[r + R * j]) + beta * d0[r])];
+            await AssertClose(dR.ToArray(), want, 1e-12);
+        }
+    }
+
+    [Test]
+    public async Task TensorOperations_ImaginaryScalarOnRealData_Throws()
+    {
+        using var perm = new TensorPermutation([2, 3], [0, 1], [1, 0]);
+        using var a = new DeviceBuffer<float>(6);
+        using var b = new DeviceBuffer<float>(6);
+        await Assert.That(async () => await perm.ExecuteAsync(a, b, new Complex(1, 1))).Throws<ArgumentException>();
+
+        // A complex scalar with a zero imaginary part is fine on real data.
+        a.CopyFrom([1f, 2, 3, 4, 5, 6]);
+        await perm.ExecuteAsync(a, b, new Complex(2, 0));
+        await perm.SynchronizeAsync();
+        await Assert.That(b.ToArray()[0]).IsEqualTo(2f);
+    }
+
     // ── Fft.EstimateWorkspaceSize (nvmath.fft.estimate_workspace_size) ──────
 
     [Test]
