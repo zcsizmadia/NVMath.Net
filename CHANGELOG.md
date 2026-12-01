@@ -28,6 +28,10 @@ Features and fixes mirrored from nvmath-python 0.9 / 1.0.
 - **Complex tensor scalars**: `Complex` overloads of `Execute`/`ExecuteAsync` for `TensorContraction`,
   `ElementwiseTrinary`, `TensorPermutation`, `ElementwiseBinary` and `TensorReduction` (`ExecuteInPlace` too) for
   `Complex64` and `Complex128` tensors; an imaginary part on real tensors throws `ArgumentException` (#131).
+- **cuDSS 0.8 options** on `DirectSolverOptions`: factorisation/solve/matching algorithms, pivot type, threshold and
+  epsilon, hybrid memory and execute modes, deterministic mode, nested-dissection levels and refinement tolerance.
+  `SparseDirectSolver` reports `Inertia`, `RefinementStepsPerformed` and `HybridDeviceMemoryMin`. Interop: the full
+  `CuDssConfigParam` enum, new algorithm enums, `CuDssReorderingAlg.None` and `CuDssNative.ConfigGet` (#143).
 
 ### Fixed
 

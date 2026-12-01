@@ -82,6 +82,8 @@ public enum CuDssReorderingAlg : int
     Amd = 3,
     /// <summary>Nested dissection.</summary>
     NestedDissection = 4,
+    /// <summary>Natural (identity) order when no user permutation is supplied.</summary>
+    None = 5,
 }
 
 /// <summary>Solver phases (<c>cudssPhase_t</c>); phases can be combined with bitwise or.</summary>
@@ -107,10 +109,123 @@ public enum CuDssConfigParam : int
 {
     /// <summary>Reordering algorithm (<see cref="CuDssReorderingAlg"/>).</summary>
     ReorderingAlg = 0,
+    /// <summary>Factorisation algorithm (<see cref="CuDssFactorizationAlg"/>).</summary>
+    FactorizationAlg = 1,
+    /// <summary>Solve algorithm (<see cref="CuDssSolveAlg"/>).</summary>
+    SolveAlg = 2,
+    /// <summary>Matching (static pivoting) algorithm (<see cref="CuDssMatchingAlg"/>).</summary>
+    MatchingAlg = 3,
+    /// <summary>Solve mode (transpose solves; only "off" is supported by cuDSS 0.8).</summary>
+    SolveMode = 4,
     /// <summary>Maximum number of iterative-refinement steps (int).</summary>
     IrNSteps = 5,
     /// <summary>Iterative-refinement tolerance (double).</summary>
     IrTol = 6,
+    /// <summary>Pivoting strategy (<see cref="CuDssPivotType"/>).</summary>
+    PivotType = 7,
+    /// <summary>Pivoting threshold (double).</summary>
+    PivotThreshold = 8,
+    /// <summary>Epsilon used to replace small pivots (double).</summary>
+    PivotEpsilon = 9,
+    /// <summary>Upper bound on the factor non-zeros (int64; COLAMD reorderings only).</summary>
+    MaxLuNnz = 10,
+    /// <summary>Hybrid host/device memory mode (int, 0 or 1).</summary>
+    HybridMemoryMode = 11,
+    /// <summary>Device memory limit for hybrid memory mode, in bytes (int64).</summary>
+    HybridDeviceMemoryLimit = 12,
+    /// <summary>Whether hybrid memory mode registers host memory with CUDA (int, 0 or 1).</summary>
+    UseCudaRegisterMemory = 13,
+    /// <summary>Host threads (int; needs a threading layer).</summary>
+    HostNThreads = 14,
+    /// <summary>Hybrid host/device execution mode (int, 0 or 1).</summary>
+    HybridExecuteMode = 15,
+    /// <summary>How the pivot epsilon is chosen (<see cref="CuDssPivotEpsilonAlg"/>).</summary>
+    PivotEpsilonAlg = 16,
+    /// <summary>Nested-dissection levels (int).</summary>
+    NdNLevels = 17,
+    /// <summary>Uniform batch size (int).</summary>
+    UBatchSize = 18,
+    /// <summary>Uniform batch index (int).</summary>
+    UBatchIndex = 19,
+    /// <summary>Whether supernodal panels are used (int, 0 or 1).</summary>
+    UseSuperpanels = 20,
+    /// <summary>Number of devices (int).</summary>
+    DeviceCount = 21,
+    /// <summary>Device indices (int array).</summary>
+    DeviceIndices = 22,
+    /// <summary>Schur complement mode (int).</summary>
+    SchurMode = 23,
+    /// <summary>Deterministic (bitwise reproducible) mode (int, 0 or 1).</summary>
+    DeterministicMode = 24,
+    /// <summary>Nested-dissection unbalance factor in percent (int).</summary>
+    NdUbFactor = 25,
+}
+
+/// <summary>Factorisation algorithms (<c>cudssFactorizationAlg_t</c>).</summary>
+public enum CuDssFactorizationAlg : int
+{
+    /// <summary>Library default.</summary>
+    Default = 0,
+    /// <summary>Multi-block algorithm.</summary>
+    Multiblock = 1,
+    /// <summary>General algorithm.</summary>
+    General = 2,
+}
+
+/// <summary>Solve algorithms (<c>cudssSolveAlg_t</c>).</summary>
+public enum CuDssSolveAlg : int
+{
+    /// <summary>Library default.</summary>
+    Default = 0,
+    /// <summary>General algorithm.</summary>
+    General = 1,
+}
+
+/// <summary>Pivot epsilon selection (<c>cudssPivotEpsilonAlg_t</c>).</summary>
+public enum CuDssPivotEpsilonAlg : int
+{
+    /// <summary>Library default.</summary>
+    Default = 0,
+    /// <summary>Epsilon scaled by the matrix norm.</summary>
+    Scaled = 1,
+    /// <summary>The epsilon value as given.</summary>
+    Static = 2,
+}
+
+/// <summary>Matching (static pivoting) algorithms (<c>cudssMatchingAlg_t</c>).</summary>
+public enum CuDssMatchingAlg : int
+{
+    /// <summary>Matching disabled.</summary>
+    None = 0,
+    /// <summary>Maximise the number of non-zeros on the diagonal.</summary>
+    MaxDiagCount = 1,
+    /// <summary>Maximise the smallest diagonal entry.</summary>
+    MaxMinDiag = 2,
+    /// <summary>Alternative max-min-diagonal algorithm.</summary>
+    MaxMinDiagAlt = 3,
+    /// <summary>Maximise the sum of the diagonal entries.</summary>
+    MaxDiagSum = 4,
+    /// <summary>Maximise the product of the diagonal entries (with scaling).</summary>
+    MaxDiagProduct = 5,
+    /// <summary>The library chooses.</summary>
+    Auto = 6,
+}
+
+/// <summary>Pivoting strategies (<c>cudssPivotType_t</c>).</summary>
+public enum CuDssPivotType : int
+{
+    /// <summary>Chosen from the algorithm and matrix type (default).</summary>
+    Auto = 0,
+    /// <summary>No pivoting.</summary>
+    None = 1,
+    /// <summary>Global column pivoting (COLAMD reorderings).</summary>
+    GlobalColumn = 2,
+    /// <summary>Global row pivoting (COLAMD reorderings).</summary>
+    GlobalRow = 3,
+    /// <summary>Diagonal pivoting (symmetric indefinite; AMD and nested dissection).</summary>
+    Diagonal = 4,
+    /// <summary>Local block pivoting (general; AMD and nested dissection).</summary>
+    LocalBlock = 5,
 }
 
 /// <summary>Solver data parameters (<c>cudssDataParam_t</c>).</summary>
@@ -122,6 +237,12 @@ public enum CuDssDataParam : int
     LuNnz = 1,
     /// <summary>Number of pivots perturbed during factorisation (int, output).</summary>
     NPivots = 2,
+    /// <summary>Inertia: numbers of positive and negative eigenvalues (int[2], output; symmetric/Hermitian indefinite).</summary>
+    Inertia = 3,
+    /// <summary>Minimum device memory for hybrid memory mode, in bytes (int64, output after analysis).</summary>
+    HybridDeviceMemoryMin = 10,
+    /// <summary>Number of iterative-refinement steps performed by the last solve (int, output).</summary>
+    IrNSteps = 24,
 }
 
 /// <summary>Exception thrown for cuDSS errors.</summary>
@@ -196,6 +317,15 @@ public static unsafe class CuDssNative
     public static void ConfigSet(nint config, CuDssConfigParam param, void* value, nuint size) =>
         Check(((delegate* unmanaged[Cdecl]<nint, CuDssConfigParam, void*, nuint, CuDssStatus>)Fn("cudssConfigSet"))(
             config, param, value, size), "cudssConfigSet");
+
+    /// <summary>Reads a configuration parameter; returns the number of bytes written.</summary>
+    public static nuint ConfigGet(nint config, CuDssConfigParam param, void* value, nuint size)
+    {
+        nuint written;
+        Check(((delegate* unmanaged[Cdecl]<nint, CuDssConfigParam, void*, nuint, nuint*, CuDssStatus>)Fn("cudssConfigGet"))(
+            config, param, value, size, &written), "cudssConfigGet");
+        return written;
+    }
 
     /// <summary>Creates a solver data object (holds the factors).</summary>
     public static nint DataCreate(nint handle)
