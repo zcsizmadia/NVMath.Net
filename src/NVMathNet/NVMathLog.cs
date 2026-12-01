@@ -90,5 +90,7 @@ public static class NVMathLog
 
     internal static void Info(string category, Func<string> message) => Log(NVMathLogLevel.Information, category, message);
 
+    internal static void Warning(string category, Func<string> message) => Log(NVMathLogLevel.Warning, category, message);
+
     internal static void Error(string category, string message) => Log(NVMathLogLevel.Error, category, message);
 }

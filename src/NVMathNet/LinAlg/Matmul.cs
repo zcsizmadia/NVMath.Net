@@ -41,6 +41,7 @@ public sealed class Matmul : IAsyncDisposable, IDisposable
     // ── Workspace ─────────────────────────────────────────────────────────────
 
     private nint   _workspacePtr;
+    private nuint  _workspaceCapacity;
     private readonly int _deviceId;
     private MatrixDataType? _biasType;
     private long _biasStride;
@@ -417,6 +418,7 @@ public sealed class Matmul : IAsyncDisposable, IDisposable
         {
             _workspace = new Workspace(maxWorkspace);
             _workspacePtr = _workspace.PointerAsInt;
+            _workspaceCapacity = maxWorkspace;
         }
 
         NVMathLog.Debug("Matmul", () => $"Planned {_m}x{_n}x{_k} (batch {_batchCount}): {count} candidate algorithm(s), workspace {maxWorkspace} bytes.");
@@ -464,6 +466,103 @@ public sealed class Matmul : IAsyncDisposable, IDisposable
         _algoBuffer = _allAlgos.AsSpan(index * CuBlasNative.HeuristicResultSize, CuBlasNative.HeuristicResultSize).ToArray();
         _algoWorkspaceSize = CandidateWorkspace(index);
         SelectedAlgorithm = index;
+    }
+
+    // ── Algorithm export / import ─────────────────────────────────────────────
+
+    private const uint AlgorithmBlobMagic = 0x414C564E; // "NVLA", little-endian
+    private const int AlgorithmBlobVersion = 1;
+    private const int AlgorithmBlobSize = 4 + 4 + 8 + 64; // magic, format version, cuBLASLt version, cublasLtMatmulAlgo_t
+
+    /// <summary>
+    /// Returns the selected algorithm as a byte array, for example to store the result of <see cref="Autotune"/>
+    /// and skip autotuning in a later run with <see cref="ImportAlgorithm"/>. The array holds the opaque
+    /// <c>cublasLtMatmulAlgo_t</c> and the cuBLASLt version that produced it; it does not hold the problem
+    /// shape or types, so import it only into a <see cref="Matmul"/> built for the same problem.
+    /// </summary>
+    /// <returns>An 80-byte opaque blob.</returns>
+    public byte[] ExportAlgorithm()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_planned)
+        {
+            throw new InvalidOperationException("Call Plan(), PlanAsync() or ImportAlgorithm() before ExportAlgorithm.");
+        }
+
+        byte[] blob = new byte[AlgorithmBlobSize];
+        var span = blob.AsSpan();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(span, AlgorithmBlobMagic);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(span[4..], AlgorithmBlobVersion);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(span[8..], CuBlasNative.LtGetVersion());
+        _algoBuffer.AsSpan(0, 64).CopyTo(span[16..]);
+        return blob;
+    }
+
+    /// <summary>
+    /// Uses an algorithm saved by <see cref="ExportAlgorithm"/> instead of running the cuBLASLt heuristic. Can be
+    /// called instead of <see cref="Plan"/> or after it; either way the imported algorithm becomes the only
+    /// candidate (<see cref="AlgorithmCount"/> is 1). cuBLASLt validates the algorithm against this problem, so a
+    /// blob from a different shape, data type, GPU or library version that cannot run here is rejected.
+    /// </summary>
+    /// <param name="algorithm">A blob returned by <see cref="ExportAlgorithm"/>.</param>
+    /// <exception cref="ArgumentException">The blob is malformed, or cuBLASLt rejects the algorithm for this problem.</exception>
+    public void ImportAlgorithm(ReadOnlySpan<byte> algorithm)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (algorithm.Length != AlgorithmBlobSize
+            || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(algorithm) != AlgorithmBlobMagic)
+        {
+            throw new ArgumentException("Not an algorithm exported by Matmul.ExportAlgorithm.", nameof(algorithm));
+        }
+
+        int format = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(algorithm[4..]);
+        if (format != AlgorithmBlobVersion)
+        {
+            throw new ArgumentException($"Unsupported algorithm format version {format}.", nameof(algorithm));
+        }
+
+        long savedVersion = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(algorithm[8..]);
+        long currentVersion = CuBlasNative.LtGetVersion();
+        if (savedVersion != currentVersion)
+        {
+            NVMathLog.Warning("Matmul", () => $"Importing an algorithm saved with cuBLASLt {savedVersion} into cuBLASLt {currentVersion}.");
+        }
+
+        EnsureDevice();
+        byte[] result = new byte[CuBlasNative.HeuristicResultSize];
+        try
+        {
+            CuBlasNative.MatmulAlgoCheck(_ltHandle, _matmulDesc, _layoutA, _layoutB, _layoutC, _layoutD, algorithm[16..], result);
+        }
+        catch (CuBlasException ex)
+        {
+            throw new ArgumentException($"cuBLASLt rejected the imported algorithm for this problem: {ex.Message}", nameof(algorithm), ex);
+        }
+
+        // cublasLtMatmulAlgoCheck fills the workspace size and state but not the algo itself.
+        algorithm.Slice(16, 64).CopyTo(result);
+        nuint required = (nuint)System.Runtime.InteropServices.MemoryMarshal.Read<ulong>(result.AsSpan(64));
+        if (required > _workspaceCapacity)
+        {
+            _ownedStream.Synchronize(); // queued work may still use the old workspace
+            if (_workspacePtr != 0)
+            {
+                _workspace.Dispose();
+                _workspacePtr = 0;
+                _workspaceCapacity = 0;
+            }
+
+            _workspace = new Workspace(required);
+            _workspacePtr = _workspace.PointerAsInt;
+            _workspaceCapacity = required;
+        }
+
+        _allAlgos = result;
+        _algoCount = 1;
+        _cacheKey = null; // an imported choice must not overwrite the shared plan cache
+        SelectAlgorithm(0);
+        _planned = true;
+        NVMathLog.Debug("Matmul", () => $"Imported algorithm for {_m}x{_n}x{_k} (batch {_batchCount}); workspace {required} bytes.");
     }
 
     // ── Autotune ──────────────────────────────────────────────────────────────

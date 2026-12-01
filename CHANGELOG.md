@@ -4,6 +4,27 @@ All notable changes to NVMath.Net are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Features and fixes mirrored from nvmath-python 0.9 / 1.0.
+
+### Added
+
+- **`DenseDirectSolver<T>`** (`NVMathNet.Solver`): stateful dense solver (LU or Cholesky) for `float`, `double` and
+  `Complex` that factorises once and solves many times, reusing its cuSOLVER handle and workspace
+  (`nvmath.linalg.DirectSolver`).
+- **`Matmul.ExportAlgorithm` / `ImportAlgorithm`**: save the selected (e.g. autotuned) cuBLASLt algorithm and reuse it in a
+  later run; imported algorithms are validated with `cublasLtMatmulAlgoCheck` (`Algorithm.as_numpy` / `from_numpy`).
+- **`Fft.EstimateWorkspaceSize`** and **`Fft.WorkspaceSize`**: the cuFFT work-area size without allocating
+  (`nvmath.fft.estimate_workspace_size`).
+- Interop: `CuSolverNative.Spotrs` / `Dpotrs` / `Zpotrs`, `CuBlasNative.MatmulAlgoCheck`, `CuBlasNative.LtGetVersion`.
+
+### Fixed
+
+- **Complex-to-real FFTs corrupted their input.** cuFFT may overwrite the input of an out-of-place C2R transform, so
+  `Fft.IRFftAsync` modified the caller's half-spectrum and executing a C2R `Fft` plan twice on the same input gave wrong
+  results. C2R plans now execute from a private copy of the input.
+
 ## [1.0.0] - 2026-10-12
 
 First stable release. The public API is now considered stable; breaking changes will require a new major version.

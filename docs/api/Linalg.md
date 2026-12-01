@@ -67,6 +67,8 @@ Implements `IAsyncDisposable`, `IDisposable`.
 | `int AlgorithmCount`, `int SelectedAlgorithm` | Number of planned candidate algorithms (best-first) and the one `Execute` uses. Request several via `MatmulPlanPreferences.RequestedAlgoCount`. |
 | `void SelectAlgorithm(int index)` | Picks a candidate algorithm. |
 | `float[] Autotune(nint pA, pB, pC, pD, double alpha = 1, double beta = 0, int iterations = 3)` / `AutotuneAsync(...)` | Times every candidate and selects the fastest; returns average ms per candidate. **D is overwritten** by the trial runs. |
+| `byte[] ExportAlgorithm()` | Saves the selected algorithm (80 bytes: the opaque `cublasLtMatmulAlgo_t` plus the cuBLASLt version), e.g. to persist an autotune result. |
+| `void ImportAlgorithm(ReadOnlySpan<byte> algorithm)` | Uses a saved algorithm instead of the heuristic; call instead of or after `Plan`. cuBLASLt validates it against this problem and an unusable blob throws `ArgumentException`. Import only into a `Matmul` built for the same shape, types and options. |
 
 **Batched matmul:** pass `batchCount > 1`; A, B, C and D are expected packed back-to-back
 (strides `m*k`, `k*n`, `m*n`, `m*n` elements).

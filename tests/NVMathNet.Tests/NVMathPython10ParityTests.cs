@@ -1,0 +1,339 @@
+// Copyright (c) 2026 Zoltan Csizmadia. All rights reserved.
+// Licensed under the MIT License.
+
+using System.Numerics;
+using NVMathNet.Fft;
+using NVMathNet.LinAlg;
+using NVMathNet.Solver;
+using FftPlan = NVMathNet.Fft.Fft;
+
+namespace NVMathNet.Tests;
+
+/// <summary>
+/// Features and regressions mirrored from nvmath-python 0.9 / 1.0. Requires a CUDA-capable GPU.
+/// </summary>
+public sealed class NVMathPython10ParityTests
+{
+    // nvmath-python 0.9.0 fixed C2R FFTs silently corrupting their input: cuFFT may overwrite the input of an
+    // out-of-place multi-dimensional complex-to-real transform, so repeating the transform gave wrong results.
+    [Test]
+    public async Task IRFft_2D_DoesNotModifyInput_AndIsRepeatable()
+    {
+        const int Rows = 8, Cols = 16;
+        var rnd = new Random(7);
+        double[] x = [.. Enumerable.Range(0, Rows * Cols).Select(_ => rnd.NextDouble() - 0.5)];
+        using var real = new DeviceBuffer<double>(x.Length);
+        real.CopyFrom(x);
+        using var spec = await FftPlan.RFftAsync(real, [Rows, Cols]);
+        Complex[] specBefore = spec.ToArray();
+
+        using var first = await FftPlan.IRFftAsync(spec, [Rows, Cols]);
+        Complex[] specAfter = spec.ToArray();
+        using var second = await FftPlan.IRFftAsync(spec, [Rows, Cols]);
+
+        for (int i = 0; i < specBefore.Length; i++)
+        {
+            await Assert.That((specAfter[i] - specBefore[i]).Magnitude).IsLessThan(1e-12);
+        }
+
+        double[] a = first.ToArray(), b = second.ToArray();
+        for (int i = 0; i < x.Length; i++)
+        {
+            await Assert.That(Math.Abs(a[i] / (Rows * Cols) - x[i])).IsLessThan(1e-9);
+            await Assert.That(Math.Abs(b[i] / (Rows * Cols) - x[i])).IsLessThan(1e-9);
+        }
+    }
+
+    [Test]
+    public async Task Fft_C2R_RepeatedExecute_GivesSameResult()
+    {
+        const int Rows = 4, Cols = 32;
+        var rnd = new Random(11);
+        double[] x = [.. Enumerable.Range(0, Rows * Cols).Select(_ => rnd.NextDouble())];
+        using var real = new DeviceBuffer<double>(x.Length);
+        real.CopyFrom(x);
+        using var spec = await FftPlan.RFftAsync(real, [Rows, Cols]);
+        using var output = new DeviceBuffer<double>(x.Length);
+
+        await using var fft = new FftPlan([Rows, Cols], options: new FftOptions { FftType = FftType.C2R }, doublePrecision: true);
+        fft.ResetOperand(spec.PointerAsInt, output.PointerAsInt);
+        await fft.PlanAsync();
+        await fft.ExecuteAsync(FftDirection.Inverse);
+        await fft.SynchronizeAsync();
+        double[] first = output.ToArray();
+        await fft.ExecuteAsync(FftDirection.Inverse);
+        await fft.SynchronizeAsync();
+        double[] second = output.ToArray();
+
+        for (int i = 0; i < x.Length; i++)
+        {
+            await Assert.That(Math.Abs(second[i] - first[i])).IsLessThan(1e-9);
+        }
+    }
+
+    // ── Fft.EstimateWorkspaceSize (nvmath.fft.estimate_workspace_size) ──────
+
+    [Test]
+    [Arguments(FftType.C2C, false)]
+    [Arguments(FftType.R2C, true)]
+    [Arguments(FftType.C2R, false)]
+    public async Task Fft_EstimateWorkspaceSize_MatchesPlannedWorkspace(FftType type, bool doublePrecision)
+    {
+        long[] shape = [16, 96, 80];
+        int[] axes = [1, 2];
+        var options = new FftOptions { FftType = type };
+
+        ulong estimate = FftPlan.EstimateWorkspaceSize(shape, axes, options, doublePrecision);
+        await using var fft = new FftPlan(shape, axes, options, doublePrecision: doublePrecision);
+        await Assert.That(fft.WorkspaceSize).IsEqualTo(0UL);
+        fft.Plan();
+
+        await Assert.That(estimate).IsEqualTo(fft.WorkspaceSize);
+    }
+
+    // ── Matmul.ExportAlgorithm / ImportAlgorithm (Algorithm.as_numpy / from_numpy) ──
+
+    [Test]
+    public async Task Matmul_ExportedAlgorithm_ImportsAndGivesSameResult()
+    {
+        const int M = 64, N = 48, K = 32;
+        var rnd = new Random(3);
+        float[] a = [.. Enumerable.Range(0, M * K).Select(_ => (float)rnd.NextDouble())];
+        float[] b = [.. Enumerable.Range(0, K * N).Select(_ => (float)rnd.NextDouble())];
+        using var dA = new DeviceBuffer<float>(a.Length);
+        using var dB = new DeviceBuffer<float>(b.Length);
+        using var dC = new DeviceBuffer<float>(M * N);
+        using var dD1 = new DeviceBuffer<float>(M * N);
+        using var dD2 = new DeviceBuffer<float>(M * N);
+        dA.CopyFrom(a);
+        dB.CopyFrom(b);
+        dC.Clear();
+
+        byte[] saved;
+        using (var tuned = new Matmul(M, N, K, options: new MatmulOptions { Blocking = true }))
+        {
+            tuned.Plan(new MatmulPlanPreferences { RequestedAlgoCount = 4 });
+            tuned.Autotune(dA.PointerAsInt, dB.PointerAsInt, dC.PointerAsInt, dD1.PointerAsInt);
+            tuned.Execute(dA.PointerAsInt, dB.PointerAsInt, dC.PointerAsInt, dD1.PointerAsInt);
+            saved = tuned.ExportAlgorithm();
+        }
+
+        await Assert.That(saved.Length).IsEqualTo(80);
+
+        // No Plan(): the imported algorithm replaces the heuristic.
+        using var restored = new Matmul(M, N, K, options: new MatmulOptions { Blocking = true });
+        restored.ImportAlgorithm(saved);
+        await Assert.That(restored.AlgorithmCount).IsEqualTo(1);
+        restored.Execute(dA.PointerAsInt, dB.PointerAsInt, dC.PointerAsInt, dD2.PointerAsInt);
+        await Assert.That(restored.ExportAlgorithm().AsSpan(16).SequenceEqual(saved.AsSpan(16))).IsTrue();
+
+        float[] d1 = dD1.ToArray(), d2 = dD2.ToArray();
+        for (int i = 0; i < d1.Length; i++)
+        {
+            await Assert.That(d2[i]).IsEqualTo(d1[i]);
+        }
+    }
+
+    [Test]
+    public async Task Matmul_ImportAlgorithm_RejectsMalformedBlob()
+    {
+        using var matmul = new Matmul(8, 8, 8);
+        await Assert.That(() => matmul.ImportAlgorithm(new byte[80])).Throws<ArgumentException>();
+        await Assert.That(() => matmul.ImportAlgorithm(new byte[12])).Throws<ArgumentException>();
+        await Assert.That(() => matmul.ExportAlgorithm()).Throws<InvalidOperationException>();
+    }
+
+    // ── DenseDirectSolver (nvmath.linalg.DirectSolver) ──────────────────────
+
+    private static double[] RandomMatrix(int n, int seed, bool spd)
+    {
+        var rnd = new Random(seed);
+        double[] m = [.. Enumerable.Range(0, n * n).Select(_ => rnd.NextDouble() - 0.5)];
+        if (!spd)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                m[i * n + i] += n; // diagonally dominant: well conditioned
+            }
+
+            return m;
+        }
+
+        // A = M^T M + n I (column-major)
+        double[] a = new double[n * n];
+        for (int c = 0; c < n; c++)
+        {
+            for (int r = 0; r < n; r++)
+            {
+                double s = r == c ? n : 0;
+                for (int k = 0; k < n; k++)
+                {
+                    s += m[r * n + k] * m[c * n + k];
+                }
+
+                a[c * n + r] = s;
+            }
+        }
+
+        return a;
+    }
+
+    private static double[] MultiplyColumnMajor(double[] a, double[] x, int n, int nrhs, bool transpose = false)
+    {
+        double[] b = new double[n * nrhs];
+        for (int j = 0; j < nrhs; j++)
+        {
+            for (int r = 0; r < n; r++)
+            {
+                double s = 0;
+                for (int k = 0; k < n; k++)
+                {
+                    s += (transpose ? a[r * n + k] : a[k * n + r]) * x[j * n + k];
+                }
+
+                b[j * n + r] = s;
+            }
+        }
+
+        return b;
+    }
+
+    [Test]
+    [Arguments(DenseMatrixStructure.General, false)]
+    [Arguments(DenseMatrixStructure.General, true)]
+    [Arguments(DenseMatrixStructure.PositiveDefinite, false)]
+    public async Task DenseDirectSolver_Double_FactorOnceSolveMany(DenseMatrixStructure structure, bool transpose)
+    {
+        const int N = 24, Nrhs = 3;
+        double[] a = RandomMatrix(N, 5, structure == DenseMatrixStructure.PositiveDefinite);
+        using var dA = new DeviceBuffer<double>(a.Length);
+        dA.CopyFrom(a);
+
+        await using var solver = new DenseDirectSolver<double>(dA, N, structure);
+        await solver.FactorizeAsync();
+        await Assert.That(solver.IsFactorized).IsTrue();
+
+        for (int round = 0; round < 3; round++)
+        {
+            var rnd = new Random(100 + round);
+            double[] x = [.. Enumerable.Range(0, N * Nrhs).Select(_ => rnd.NextDouble())];
+            using var dB = new DeviceBuffer<double>(x.Length);
+            dB.CopyFrom(MultiplyColumnMajor(a, x, N, Nrhs, transpose));
+            await solver.SolveAsync(dB, Nrhs, transpose);
+            double[] got = dB.ToArray();
+            for (int i = 0; i < x.Length; i++)
+            {
+                await Assert.That(Math.Abs(got[i] - x[i])).IsLessThan(1e-9);
+            }
+        }
+
+        // The caller's matrix is not modified.
+        double[] after = dA.ToArray();
+        await Assert.That(after.SequenceEqual(a)).IsTrue();
+    }
+
+    [Test]
+    public async Task DenseDirectSolver_Float_SetMatrixAndRefactorize()
+    {
+        const int N = 16;
+        double[] a1 = RandomMatrix(N, 1, spd: false), a2 = RandomMatrix(N, 2, spd: false);
+        double[] x = [.. Enumerable.Range(0, N).Select(i => 1.0 + i * 0.1)];
+        using var dA = new DeviceBuffer<float>(N * N);
+        dA.CopyFrom([.. a1.Select(v => (float)v)]);
+        using var solver = new DenseDirectSolver<float>(dA, N);
+        solver.Factorize();
+
+        dA.CopyFrom([.. a2.Select(v => (float)v)]);
+        solver.SetMatrix(dA);
+        await Assert.That(solver.IsFactorized).IsFalse();
+        using var dB = new DeviceBuffer<float>(N);
+        dB.CopyFrom([.. MultiplyColumnMajor(a2, x, N, 1).Select(v => (float)v)]);
+        await Assert.That(() => solver.Solve(dB)).Throws<InvalidOperationException>();
+
+        solver.Factorize();
+        solver.Solve(dB);
+        float[] got = dB.ToArray();
+        for (int i = 0; i < N; i++)
+        {
+            await Assert.That(Math.Abs(got[i] - x[i])).IsLessThan(1e-3);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DenseDirectSolver_Complex_Solves(bool positiveDefinite)
+    {
+        const int N = 12;
+        var rnd = new Random(9);
+        Complex[] m = [.. Enumerable.Range(0, N * N).Select(_ => new Complex(rnd.NextDouble() - 0.5, rnd.NextDouble() - 0.5))];
+        Complex[] a = new Complex[N * N];
+        for (int c = 0; c < N; c++)
+        {
+            for (int r = 0; r < N; r++)
+            {
+                if (positiveDefinite)
+                {
+                    // A = M^H M + n I is Hermitian positive definite.
+                    Complex s = r == c ? N : 0;
+                    for (int k = 0; k < N; k++)
+                    {
+                        s += Complex.Conjugate(m[r * N + k]) * m[c * N + k];
+                    }
+
+                    a[c * N + r] = s;
+                }
+                else
+                {
+                    a[c * N + r] = m[c * N + r] + (r == c ? N : 0);
+                }
+            }
+        }
+
+        Complex[] x = [.. Enumerable.Range(0, N).Select(i => new Complex(i, -0.5 * i))];
+        Complex[] b = new Complex[N];
+        for (int r = 0; r < N; r++)
+        {
+            for (int k = 0; k < N; k++)
+            {
+                b[r] += a[k * N + r] * x[k];
+            }
+        }
+
+        using var dA = new DeviceBuffer<Complex>(a.Length);
+        using var dB = new DeviceBuffer<Complex>(N);
+        dA.CopyFrom(a);
+        dB.CopyFrom(b);
+        using var solver = new DenseDirectSolver<Complex>(dA, N,
+            positiveDefinite ? DenseMatrixStructure.PositiveDefinite : DenseMatrixStructure.General);
+        solver.Factorize();
+        solver.Solve(dB);
+        Complex[] got = dB.ToArray();
+        for (int i = 0; i < N; i++)
+        {
+            await Assert.That((got[i] - x[i]).Magnitude).IsLessThan(1e-9);
+        }
+    }
+
+    [Test]
+    public async Task DenseDirectSolver_SingularOrIndefinite_Throws()
+    {
+        const int N = 4;
+        using var zero = new DeviceBuffer<double>(N * N);
+        zero.Clear();
+        using var lu = new DenseDirectSolver<double>(zero, N);
+        await Assert.That(() => lu.Factorize()).Throws<InvalidOperationException>();
+        await Assert.That(lu.IsFactorized).IsFalse();
+
+        using var negative = new DeviceBuffer<double>(N * N);
+        double[] diag = new double[N * N];
+        for (int i = 0; i < N; i++)
+        {
+            diag[i * N + i] = -1;
+        }
+
+        negative.CopyFrom(diag);
+        using var chol = new DenseDirectSolver<double>(negative, N, DenseMatrixStructure.PositiveDefinite);
+        await Assert.That(() => chol.Factorize()).Throws<InvalidOperationException>();
+    }
+}

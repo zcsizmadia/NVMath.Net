@@ -26,6 +26,27 @@ The `<T>` methods accept `float` or `double`. All overloads check cuSOLVER's `de
 | `Task LuSolveBatchedAsync<T>(DeviceBuffer<T> a, DeviceBuffer<int> ipiv, DeviceBuffer<T> b, int n, int nrhs, int batchCount, bool transpose = false, ...)` | Batched solve from the factors; `b` holds `batchCount·n·nrhs` values. |
 | `Task<int[]> SvdBatchedAsync<T>(DeviceBuffer<T> a, s, u, v, int m, int n, int batchCount, bool computeVectors = true, ...)` | Batched Jacobi SVD (cuSOLVER `gesvdjBatched`) of packed m×n matrices, `m, n ≤ 32`. Returns **V** (not Vᵀ), `s` sorted descending, `a` is destroyed. `u`/`v` may be `null` when `computeVectors` is `false`. Returns a per-matrix convergence status. |
 
+## `DenseDirectSolver<T>` (class)
+
+Stateful dense direct solver for `A·X = B`, modelled after nvmath-python's `nvmath.linalg.DirectSolver`. It copies A (the caller's buffer is not modified) and keeps the factorisation, the cuSOLVER handle and the workspace, so a matrix is factorised once and solved many times without the per-call setup of the static helpers. `T` is `float`, `double` or `Complex`. Implements `IDisposable`, `IAsyncDisposable`; one thread at a time.
+
+| Member | Description |
+|---|---|
+| `DenseDirectSolver(DeviceBuffer<T> a, int n, DenseMatrixStructure structure = General, CudaStream? stream = null)` | Copies the n×n column-major matrix. `General` uses LU (`getrf`/`getrs`); `PositiveDefinite` uses Cholesky (`potrf`/`potrs`) and reads the lower triangle. |
+| `void Factorize()` / `Task FactorizeAsync(...)` | Factorises the stored matrix. Throws `InvalidOperationException` if it is singular (LU) or not positive definite (Cholesky). |
+| `void Solve(DeviceBuffer<T> b, int nrhs = 1, bool transpose = false)` / `Task SolveAsync(...)` | Solves in place: `b` (n×nrhs) is overwritten with X. `transpose` solves with Aᵀ (for `PositiveDefinite`, real types only). |
+| `void SetMatrix(DeviceBuffer<T> a)` | Replaces the values of A; call `Factorize` again before solving. |
+| `int N`, `DenseMatrixStructure Structure`, `bool IsFactorized` | Problem description and state. |
+
+```csharp
+using var solver = new DenseDirectSolver<double>(a, n);
+await solver.FactorizeAsync();
+foreach (var b in rightHandSides)
+{
+    await solver.SolveAsync(b);   // b now holds X
+}
+```
+
 ### Complex (double precision) variants
 
 `System.Numerics.Complex` (= `cuDoubleComplex`) overloads are available for `LuFactorAsync`, `LuSolveAsync` (with `transpose` and `conjugate`), `QrAsync`, `QrFormQAsync`, `LeastSquaresAsync` and `CholeskyAsync` (Hermitian positive definite), plus `HermitianEigAsync(DeviceBuffer<Complex> a, DeviceBuffer<double> w, int n, bool computeVectors = true, bool upper = false, ...)` for Hermitian eigenproblems (real eigenvalues, ascending). Also available for `Complex`: `SvdAsync` (`A = U·diag(S)·Vᴴ`; returns `Vᴴ`; requires `m ≥ n`), `CholeskyBatchedAsync`, `LuFactorBatchedAsync`/`LuSolveBatchedAsync` (with `transpose` and `conjugate`) and `SvdBatchedAsync` (Jacobi, `m, n ≤ 32`, returns `V`, not `Vᴴ`). .NET has no single-precision complex type, so complex64 is not offered.
