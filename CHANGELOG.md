@@ -20,6 +20,9 @@ Features and fixes mirrored from nvmath-python 0.9 / 1.0.
 - Interop: `CuSolverNative.Spotrs` / `Dpotrs` / `Zpotrs`, `CuBlasNative.MatmulAlgoCheck`, `CuBlasNative.LtGetVersion`.
 - **`Fft.ReleaseOperands`**: forgets the operand pointers and frees the C2R input copy while keeping the plan
   (`release_operands`); repeated calls do nothing (#146).
+- **`FftPlanCache`**: the one-shot FFT helpers reuse idle cuFFT plans for repeated problems (LRU, 16 plans by default;
+  `Enabled`, `MaxEntries`, `Count`, `Hits`, `Misses`, `Clear`). With a caller-supplied stream, the cached plan runs on its
+  private stream after waiting for the work queued on the caller's stream (#144).
 
 ### Fixed
 
