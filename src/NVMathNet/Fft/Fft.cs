@@ -42,7 +42,9 @@ public sealed class Fft : IAsyncDisposable, IDisposable
     private nuint  _workspaceSize;
     private nint   _workspacePtr;
     private Workspace _workspace;
-    private nint   _blas;              // lazily created, only for output normalization
+    private Workspace _c2rScratch;     // C2R only: cuFFT overwrites the input of out-of-place C2R transforms
+    private nuint  _c2rInputBytes;
+    private nint   _blas;             // lazily created, only for output normalization
     private long   _signalSize;        // N: product of the transform-axis lengths
     private long   _outputElements;    // output elements across the whole batch
 
@@ -157,7 +159,31 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         BuildPlan();
     }
 
-    private void BuildPlan()
+    /// <summary>
+    /// Size in bytes of the cuFFT work area the plan needs. Zero until <see cref="Plan"/> or <see cref="PlanAsync"/>
+    /// has run. Does not include the private input copy that complex-to-real transforms make.
+    /// </summary>
+    public ulong WorkspaceSize => _workspaceSize;
+
+    /// <summary>
+    /// Returns the cuFFT work-area size, in bytes, that a plan for this problem would need, without allocating
+    /// device memory or keeping a plan. The arguments are the same as the <see cref="Fft"/> constructor's.
+    /// Complex-to-real plans also allocate a private copy of the half-spectrum input, which is not included.
+    /// </summary>
+    /// <param name="shape">Full shape of the input tensor (for C2R, of the real output).</param>
+    /// <param name="axes">FFT axes; <c>null</c> = all axes.</param>
+    /// <param name="options">FFT options; <c>null</c> uses defaults.</param>
+    /// <param name="doublePrecision"><c>true</c> for double / complex128 precision.</param>
+    /// <returns>The work-area size in bytes.</returns>
+    public static ulong EstimateWorkspaceSize(
+        long[] shape, int[]? axes = null, FftOptions? options = null, bool doublePrecision = false)
+    {
+        using var fft = new Fft(shape, axes, options, stream: null, doublePrecision);
+        fft.BuildPlan(allocate: false);
+        return fft._workspaceSize;
+    }
+
+    private void BuildPlan(bool allocate = true)
     {
         // Derive the FFT dimensions from the selected axes (validated in the constructor)
         long[] n    = [.. _axes.Select(a => _shape[a])];
@@ -204,12 +230,26 @@ public sealed class Fft : IAsyncDisposable, IDisposable
                 _nativeType, batchSize);
         }
 
+        if (!allocate)
+        {
+            return;
+        }
+
         // Allocate workspace
         if (_workspaceSize > 0)
         {
             _workspace = new Workspace(_workspaceSize);
             _workspacePtr = _workspace.PointerAsInt;
             unsafe { CuFftNative.SetWorkArea(_plan, (void*)_workspacePtr); }
+        }
+
+        // cuFFT may overwrite the input of an out-of-place C2R transform. Execute from a private copy so the
+        // caller's half-spectrum survives and repeated executions give the same result.
+        if (_fftType == FftType.C2R)
+        {
+            int complexBytes = _doublePrecision ? 16 : 8;
+            _c2rInputBytes = (nuint)(batchSize * Product(inDims) * complexBytes);
+            _c2rScratch = new Workspace(_c2rInputBytes);
         }
 
         NVMathLog.Debug("Fft", () => $"Planned {_fftType} shape [{string.Join(", ", _shape)}] axes [{string.Join(", ", _axes)}]: batch {batchSize}, workspace {_workspaceSize} bytes.");
@@ -317,6 +357,11 @@ public sealed class Fft : IAsyncDisposable, IDisposable
     {
         void* inp = (void*)_inputPtr;
         void* out_ = _options.InPlace ? inp : (void*)_outputPtr;
+        if (_c2rInputBytes > 0)
+        {
+            CudaRuntime.MemcpyAsync(_c2rScratch.Pointer, inp, _c2rInputBytes, CudaMemcpyKind.DeviceToDevice, _ownedStream.Handle);
+            inp = _c2rScratch.Pointer;
+        }
 
         switch (_nativeType)
         {
@@ -720,6 +765,12 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         {
             _workspace.Dispose();
             _workspacePtr = 0;
+        }
+
+        if (_c2rInputBytes > 0)
+        {
+            _c2rScratch.Dispose();
+            _c2rInputBytes = 0;
         }
 
         if (_streamOwned)

@@ -36,7 +36,11 @@ Stateful cuFFT plan wrapper. Implements `IAsyncDisposable`, `IDisposable`.
 | `Task ExecuteAsync(FftDirection direction = Forward, CancellationToken ct = default)` | Executes the transform. |
 | `void Execute(FftDirection direction = Forward)` | Synchronous execution. |
 | `void ResetOperand(nint inputPtr, nint outputPtr)` | Changes data pointers without replanning. |
+| `ulong WorkspaceSize` | cuFFT work-area size in bytes (0 before planning). |
+| `static ulong EstimateWorkspaceSize(long[] shape, int[]? axes = null, FftOptions? options = null, bool doublePrecision = false)` | Work-area size a plan for this problem would need, without allocating device memory (`nvmath.fft.estimate_workspace_size`). |
 | `Task SynchronizeAsync(CancellationToken ct = default)` | Synchronises the stream. |
+
+Complex-to-real (C2R) plans execute from a private copy of the input, because cuFFT may overwrite the input of an out-of-place C2R transform. The caller's half-spectrum is left unchanged and repeated executions give the same result; the copy costs one extra buffer the size of the input.
 
 ### Static Helpers
 
