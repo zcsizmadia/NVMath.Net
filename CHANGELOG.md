@@ -4,7 +4,7 @@ All notable changes to NVMath.Net are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - unreleased
+## [1.1.0] - 2026-12-16
 
 Features and fixes mirrored from nvmath-python 0.9 / 1.0 / 1.1. No breaking changes: all additions are new members or
 overloads, and the fixes turn silent memory corruption or wrong results into exceptions. FFT callbacks additionally
