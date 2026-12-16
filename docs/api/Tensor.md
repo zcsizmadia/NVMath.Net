@@ -26,6 +26,10 @@ enum ContractionAutotuneMode { None = 0, Auto = 1, Benchmark = 2 }
 | `Algorithm` | `TensorAlgorithm` | `Default` | Algorithm selection hint. |
 | `AutotuneMode` | `ContractionAutotuneMode` | `None` | Auto-tuning mode. |
 | `Blocking` | `bool` | `true` | Synchronise after execution. |
+| `StridesA`, `StridesB` | `long[]?` | `null` | Strides in elements, one per mode (`null` = packed column-major). `TensorContraction` only. |
+| `StridesC` | `long[]?` | `null` | Strides of the result, applied to both C and D (cuTENSOR requires them to match). With the order of `modeD` this sets the result layout (`ContractionOptions.result_layout`), e.g. a row-major output or a slice of a larger tensor. `TensorContraction` only. |
+
+The typed `TensorContraction.ExecuteAsync<T>` checks that each buffer covers its tensor layout (in bytes) and throws `ArgumentException` otherwise.
 
 ## `TensorContraction`
 

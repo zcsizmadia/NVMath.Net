@@ -30,6 +30,22 @@ public sealed class TensorContractionOptions
     /// If <c>true</c> (default), <c>Execute</c> blocks until the GPU completes.
     /// </summary>
     public bool Blocking { get; set; } = true;
+
+    /// <summary>
+    /// Strides of A in elements, one per mode in the order of <c>modeA</c>; <c>null</c> (default) means packed with
+    /// the first mode fastest-varying (column-major). Use strides to read a sub-tensor or a padded layout.
+    /// </summary>
+    public long[]? StridesA { get; set; }
+
+    /// <summary>Strides of B in elements; <c>null</c> means packed. See <see cref="StridesA"/>.</summary>
+    public long[]? StridesB { get; set; }
+
+    /// <summary>
+    /// Strides of the result in elements; <c>null</c> means packed. Applies to both C and D, which cuTENSOR requires
+    /// to have the same layout. Together with the order of <c>modeD</c> this sets the memory layout of the result
+    /// (nvmath-python <c>ContractionOptions.result_layout</c>), for example writing into a slice of a larger tensor.
+    /// </summary>
+    public long[]? StridesC { get; set; }
 }
 
 /// <summary>

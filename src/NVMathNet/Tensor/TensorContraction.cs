@@ -92,10 +92,19 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
 
         _handle = CuTensorNative.Create();
 
-        _descA = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentA.Length, _extentA, null, _typeA);
-        _descB = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentB.Length, _extentB, null, _typeB);
-        _descC = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentC.Length, _extentC, null, _typeC);
-        _descD = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentD.Length, _extentD, null, _typeD);
+        long[]? stridesA = ValidateStrides(_options.StridesA, _extentA, "StridesA");
+        long[]? stridesB = ValidateStrides(_options.StridesB, _extentB, "StridesB");
+        long[]? stridesC = ValidateStrides(_options.StridesC, _extentC, "StridesC");
+        long[]? stridesD = stridesC is null ? null : ValidateStrides(stridesC, _extentD, "StridesC (applied to D)");
+        _requiredA = RequiredElements(_extentA, stridesA);
+        _requiredB = RequiredElements(_extentB, stridesB);
+        _requiredC = RequiredElements(_extentC, stridesC);
+        _requiredD = RequiredElements(_extentD, stridesD);
+
+        _descA = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentA.Length, _extentA, stridesA, _typeA);
+        _descB = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentB.Length, _extentB, stridesB, _typeB);
+        _descC = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentC.Length, _extentC, stridesC, _typeC);
+        _descD = CuTensorNative.CreateTensorDescriptor(_handle, (uint)_extentD.Length, _extentD, stridesD, _typeD);
 
         _opDesc = CuTensorNative.CreateContraction(
             _handle,
@@ -106,6 +115,45 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
             _computeDesc);
 
         _planPref = CuTensorNative.CreatePlanPreference(_handle, ResolveAlgo());
+    }
+
+    private readonly long _requiredA, _requiredB, _requiredC, _requiredD;
+
+    private static long[]? ValidateStrides(long[]? strides, long[] extent, string name)
+    {
+        if (strides is null)
+        {
+            return null;
+        }
+
+        if (strides.Length != extent.Length)
+        {
+            throw new ArgumentException($"{name} has {strides.Length} entries but the tensor has {extent.Length} modes.", nameof(TensorContractionOptions));
+        }
+
+        if (strides.Any(s => s < 1))
+        {
+            throw new ArgumentException($"{name} entries must be at least 1.", nameof(TensorContractionOptions));
+        }
+
+        return (long[])strides.Clone();
+    }
+
+    // Elements spanned by a tensor: 1 + sum((extent - 1) * stride), or the product of the extents when packed.
+    private static long RequiredElements(long[] extent, long[]? strides)
+    {
+        if (strides is null)
+        {
+            return extent.Aggregate(1L, (a, e) => a * e);
+        }
+
+        long span = 1;
+        for (int i = 0; i < extent.Length; i++)
+        {
+            span += (extent[i] - 1) * strides[i];
+        }
+
+        return span;
     }
 
     private CuTensorAlgo ResolveAlgo() =>
@@ -216,7 +264,37 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
         DeviceBuffer<T> a, DeviceBuffer<T> b, DeviceBuffer<T> c, DeviceBuffer<T> d,
         double alpha = 1.0, double beta = 0.0,
         CancellationToken ct = default) where T : unmanaged, INumberBase<T>
-        => ExecuteAsync(a.PointerAsInt, b.PointerAsInt, c.PointerAsInt, d.PointerAsInt, alpha, beta, ct);
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentNullException.ThrowIfNull(b);
+        ArgumentNullException.ThrowIfNull(c);
+        ArgumentNullException.ThrowIfNull(d);
+        RequireLength(a, _requiredA, nameof(a));
+        RequireLength(b, _requiredB, nameof(b));
+        RequireLength(c, _requiredC, nameof(c));
+        RequireLength(d, _requiredD, nameof(d));
+        return ExecuteAsync(a.PointerAsInt, b.PointerAsInt, c.PointerAsInt, d.PointerAsInt, alpha, beta, ct);
+    }
+
+    // cuTENSOR does no bounds checking; an undersized buffer corrupts memory. Compare bytes, because complex64 data
+    // is often held in a DeviceBuffer<float> (two floats per value).
+    private void RequireLength<T>(DeviceBuffer<T> buffer, long requiredElements, string name) where T : unmanaged, INumberBase<T>
+    {
+        long requiredBytes = requiredElements * ElementSize(_typeA);
+        if ((long)buffer.SizeInBytes < requiredBytes)
+        {
+            throw new ArgumentException($"The buffer holds {buffer.SizeInBytes} bytes but the tensor layout spans {requiredElements} elements ({requiredBytes} bytes).", name);
+        }
+    }
+
+    private static int ElementSize(CudaDataType type) => (TensorDataType)(int)type switch
+    {
+        TensorDataType.Float16 or TensorDataType.BFloat16 => 2,
+        TensorDataType.Float32 => 4,
+        TensorDataType.Float64 or TensorDataType.Complex64 => 8,
+        TensorDataType.Complex128 => 16,
+        _ => 1,
+    };
 
     private unsafe void RunContraction(nint pA, nint pB, nint pC, nint pD, double alpha, double beta)
     {

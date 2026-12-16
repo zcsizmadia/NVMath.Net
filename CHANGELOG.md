@@ -23,11 +23,15 @@ Features and fixes mirrored from nvmath-python 0.9 / 1.0.
 - **`FftPlanCache`**: the one-shot FFT helpers reuse idle cuFFT plans for repeated problems (LRU, 16 plans by default;
   `Enabled`, `MaxEntries`, `Count`, `Hits`, `Misses`, `Clear`). With a caller-supplied stream, the cached plan runs on its
   private stream after waiting for the work queued on the caller's stream (#144).
+- **`TensorContractionOptions.StridesA` / `StridesB` / `StridesC`**: explicit tensor strides; `StridesC` sets the layout
+  of the result (C and D), e.g. row-major or a slice of a larger tensor (`ContractionOptions.result_layout`, #145).
 
 ### Fixed
 
 - **`Fft.Execute` without operands** passed null pointers to cuFFT, which could leave the CUDA context in a sticky
   error state. It now throws `InvalidOperationException` (#146).
+- **`TensorContraction.ExecuteAsync<T>` did not check buffer sizes**; an undersized buffer corrupted memory. It now
+  throws `ArgumentException` (#145).
 - **Complex-to-real FFTs corrupted their input.** cuFFT may overwrite the input of an out-of-place C2R transform, so
   `Fft.IRFftAsync` modified the caller's half-spectrum and executing a C2R `Fft` plan twice on the same input gave wrong
   results. C2R plans now execute from a private copy of the input.
