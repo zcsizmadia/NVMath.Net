@@ -71,8 +71,13 @@ solver.Refactorize();       // reuses the analysis
 | `void SetValues(DeviceBuffer<T> values)` | Points the solver at a different values array (same pattern); call `Refactorize` afterwards. |
 | `Task AnalyzeAsync / FactorizeAsync / RefactorizeAsync / SolveAsync` | Thread-pool versions. |
 | `long FactorNonZeros`, `int PerturbedPivots` | Statistics from the last factorisation. |
+| `(int Positive, int Negative) Inertia` | Eigenvalue sign counts for symmetric/Hermitian indefinite matrices, after `Factorize`. |
+| `int RefinementStepsPerformed` | Iterative-refinement steps done by the last solve. |
+| `long HybridDeviceMemoryMin` | Minimum device memory for hybrid memory mode, after `Analyze`. |
 
 `DirectSolverOptions`: `Structure` (`General` = LU, `Symmetric` = LDLᵀ, `SymmetricPositiveDefinite` = Cholesky), `View` (`Full`, `Lower`, `Upper` — which triangle is stored for symmetric/SPD matrices), `Reordering` (`CuDssReorderingAlg`), `RefinementSteps` (iterative refinement, default 0).
+
+cuDSS 0.8 options (nvmath-python's plan / factorization / solution preferences); each defaults to the library's own choice: `RefinementTolerance`, `FactorizationAlgorithm` (`CuDssFactorizationAlg`), `SolveAlgorithm` (`CuDssSolveAlg`), `MatchingAlgorithm` (`CuDssMatchingAlg`, static pivoting), `PivotType` (`CuDssPivotType`), `PivotThreshold`, `PivotEpsilon`, `PivotEpsilonAlgorithm` (`CuDssPivotEpsilonAlg`), `HybridMemoryMode` + `HybridDeviceMemoryLimit` (factors in host memory, for systems that do not fit on the device), `HybridExecuteMode`, `DeterministicMode` (bitwise-reproducible results) and `NestedDissectionLevels`.
 
 ### CSC, COO triangular solves, empty products
 

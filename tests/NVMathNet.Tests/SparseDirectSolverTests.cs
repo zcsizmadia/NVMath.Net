@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Zoltan Csizmadia. All rights reserved.
 // Licensed under the MIT License.
 
+using NVMathNet.Interop;
 using NVMathNet.Sparse;
 
 namespace NVMathNet.Tests;
@@ -246,5 +247,98 @@ public sealed class SparseDirectSolverTests
 
         // Either the factorisation fails outright or cuDSS perturbs the pivot and says so.
         await Assert.That(reported || solver.PerturbedPivots > 0).IsTrue();
+    }
+
+    // ── cuDSS 0.8 options (#143) ────────────────────────────────────────────
+
+    public static IEnumerable<Func<DirectSolverOptions>> OptionVariants()
+    {
+        yield return () => new DirectSolverOptions { FactorizationAlgorithm = CuDssFactorizationAlg.General, SolveAlgorithm = CuDssSolveAlg.General };
+        yield return () => new DirectSolverOptions { FactorizationAlgorithm = CuDssFactorizationAlg.Multiblock };
+        yield return () => new DirectSolverOptions { MatchingAlgorithm = CuDssMatchingAlg.Auto };
+        yield return () => new DirectSolverOptions { PivotType = CuDssPivotType.None };
+        yield return () => new DirectSolverOptions { PivotThreshold = 0.5, PivotEpsilon = 1e-12, PivotEpsilonAlgorithm = CuDssPivotEpsilonAlg.Static };
+        yield return () => new DirectSolverOptions { DeterministicMode = true };
+        yield return () => new DirectSolverOptions { Reordering = CuDssReorderingAlg.None };
+        yield return () => new DirectSolverOptions { Reordering = CuDssReorderingAlg.NestedDissection, NestedDissectionLevels = 2 };
+        yield return () => new DirectSolverOptions { RefinementSteps = 2, RefinementTolerance = 1e-14 };
+        yield return () => new DirectSolverOptions { HybridExecuteMode = true };
+    }
+
+    [Test]
+    [MethodDataSource(nameof(OptionVariants))]
+    public async Task Solve_WithCuDssOptions_RecoversKnownSolution(DirectSolverOptions options)
+    {
+        const int N = 48;
+        var (matrix, dense) = MakeTridiagonal(N, 4.0, lowerOnly: false);
+        using var _ = matrix;
+        double[] xTrue = [.. Enumerable.Range(0, N).Select(i => Math.Cos(i * 0.2) + 2.0)];
+        using var dB = new DeviceBuffer<double>(N);
+        using var dX = new DeviceBuffer<double>(N);
+        dB.CopyFrom(Multiply(dense, N, xTrue, 1).AsSpan());
+
+        using var solver = new SparseDirectSolver<double>(matrix, options);
+        solver.Solve(dB, dX);
+        double[] x = dX.ToArray();
+        for (int i = 0; i < N; i++)
+        {
+            await Assert.That(Math.Abs(x[i] - xTrue[i])).IsLessThan(1e-9);
+        }
+
+        await Assert.That(solver.RefinementStepsPerformed).IsGreaterThanOrEqualTo(0);
+    }
+
+    [Test]
+    public async Task HybridMemoryMode_SolvesAndReportsMinimumDeviceMemory()
+    {
+        const int N = 64;
+        var (matrix, dense) = MakeTridiagonal(N, 3.0, lowerOnly: false);
+        using var _ = matrix;
+        double[] xTrue = [.. Enumerable.Range(0, N).Select(i => 1.0 + i * 0.01)];
+        using var dB = new DeviceBuffer<double>(N);
+        using var dX = new DeviceBuffer<double>(N);
+        dB.CopyFrom(Multiply(dense, N, xTrue, 1).AsSpan());
+
+        using var solver = new SparseDirectSolver<double>(matrix, new DirectSolverOptions { HybridMemoryMode = true });
+        solver.Analyze();
+        await Assert.That(solver.HybridDeviceMemoryMin).IsGreaterThan(0L);
+        solver.Factorize();
+        solver.Solve(dB, dX);
+        double[] x = dX.ToArray();
+        for (int i = 0; i < N; i++)
+        {
+            await Assert.That(Math.Abs(x[i] - xTrue[i])).IsLessThan(1e-9);
+        }
+    }
+
+    [Test]
+    public async Task Inertia_OfSymmetricIndefiniteMatrix_MatchesEigenvalueSigns()
+    {
+        // Eigenvalues of tridiag(-1, d, -1) are d - 2 cos(k pi / (n + 1)), k = 1..n.
+        const int N = 20;
+        const double D = 0.7;
+        int positive = Enumerable.Range(1, N).Count(k => D - 2 * Math.Cos(k * Math.PI / (N + 1)) > 0);
+        var (matrix, _) = MakeTridiagonal(N, D, lowerOnly: true);
+        using var m = matrix;
+
+        using var solver = new SparseDirectSolver<double>(matrix, new DirectSolverOptions
+        {
+            Structure = SparseMatrixStructure.Symmetric,
+            View = SparseMatrixView.Lower,
+        });
+        solver.Analyze();
+        solver.Factorize();
+        var (pos, neg) = solver.Inertia;
+        await Assert.That(pos).IsEqualTo(positive);
+        await Assert.That(neg).IsEqualTo(N - positive);
+    }
+
+    [Test]
+    public async Task NegativeRefinementSteps_Throws()
+    {
+        var (matrix, _) = MakeTridiagonal(4, 4.0, lowerOnly: false);
+        using var m = matrix;
+        await Assert.That(() => new SparseDirectSolver<double>(matrix, new DirectSolverOptions { RefinementSteps = -1 }))
+            .Throws<ArgumentOutOfRangeException>();
     }
 }
