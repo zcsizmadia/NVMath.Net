@@ -508,24 +508,7 @@ public sealed class Fft : IAsyncDisposable, IDisposable
     {
         var opts = options?.Clone() ?? new FftOptions();
         opts.FftType = FftType.C2C;
-
-        long total = shape.Aggregate(1L, (a, s) => a * s);
-        await using var fft = new Fft(shape, axes, opts, stream, doublePrecision: true);
-
-        var output = new DeviceBuffer<Complex>(total);
-        try
-        {
-            fft.ResetOperand(input.PointerAsInt, output.PointerAsInt);
-            await fft.PlanAsync(ct).ConfigureAwait(false);
-            await fft.ExecuteAsync(FftDirection.Forward, ct).ConfigureAwait(false);
-            await fft.SynchronizeAsync(ct).ConfigureAwait(false);
-            return output;
-        }
-        catch
-        {
-            output.Dispose();
-            throw;
-        }
+        return await FftInternalAsync(input, shape, axes, stream, opts, FftDirection.Forward, true, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -549,22 +532,18 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         CudaStream? stream, FftOptions opts, FftDirection direction, bool doublePrecision,
         CancellationToken ct)
     {
-        long total = shape.Aggregate(1L, (a, s) => a * s);
-        await using var fft = new Fft(shape, axes, opts, stream, doublePrecision);
-        var output = new DeviceBuffer<Complex>(total);
-        try
+        ArgumentNullException.ThrowIfNull(shape);
+        if (shape.Length == 0)
         {
-            fft.ResetOperand(input.PointerAsInt, output.PointerAsInt);
-            await fft.PlanAsync(ct).ConfigureAwait(false);
-            await fft.ExecuteAsync(direction, ct).ConfigureAwait(false);
-            await fft.SynchronizeAsync(ct).ConfigureAwait(false);
-            return output;
+            throw new ArgumentException("Shape must have at least one dimension.", nameof(shape));
         }
-        catch
-        {
-            output.Dispose();
-            throw;
-        }
+
+        int[] resolvedAxes = axes is null
+            ? [.. Enumerable.Range(0, shape.Length)]
+            : NormalizeAxes(axes, shape.Length);
+        return await RunTransformAsync<Complex>(
+            shape, resolvedAxes, opts, stream, doublePrecision,
+            input.PointerAsInt, Product(shape), direction, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -719,20 +698,43 @@ public sealed class Fft : IAsyncDisposable, IDisposable
         nint inputPointer, long outputLength, FftDirection direction, CancellationToken ct)
         where TOut : unmanaged, INumberBase<TOut>
     {
-        await using var fft = new Fft(planShape, axes, opts, stream, doublePrecision);
-        var output = new DeviceBuffer<TOut>(outputLength);
+        // Cached plans run on their own private stream so they can serve any caller; the caller's stream is joined
+        // with an event so work queued on it (for example the kernel producing the input) runs first.
+        string? key = FftPlanCache.Enabled ? FftPlanCache.BuildKey(planShape, axes, opts, doublePrecision) : null;
+        Fft? fft = key is null ? null : FftPlanCache.TryRent(key);
+        fft ??= new Fft(planShape, axes, opts, key is null ? stream : null, doublePrecision);
+        DeviceBuffer<TOut>? output = null;
+        bool reusable = false;
         try
         {
+            output = new DeviceBuffer<TOut>(outputLength);
+            if (key is not null && stream is not null)
+            {
+                using var ready = new CudaEvent();
+                ready.Record(stream);
+                fft._ownedStream.WaitEvent(ready);
+            }
+
             fft.ResetOperand(inputPointer, output.PointerAsInt);
             await fft.PlanAsync(ct).ConfigureAwait(false);
             await fft.ExecuteAsync(direction, ct).ConfigureAwait(false);
             await fft.SynchronizeAsync(ct).ConfigureAwait(false);
+            fft.ReleaseOperands();
+            reusable = true;
             return output;
         }
         catch
         {
-            output.Dispose();
+            output?.Dispose();
             throw;
+        }
+        finally
+        {
+            // A plan that failed or was cancelled mid-flight is not returned to the cache.
+            if (!(reusable && key is not null && FftPlanCache.TryReturn(key, fft)))
+            {
+                await fft.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 

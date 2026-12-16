@@ -114,6 +114,97 @@ public sealed class NVMathPython10ParityTests
         }
     }
 
+    // ── FftPlanCache (#144) ─────────────────────────────────────────────────
+
+    private static Complex[] NaiveDft(Complex[] x)
+    {
+        var y = new Complex[x.Length];
+        for (int k = 0; k < x.Length; k++)
+        {
+            for (int j = 0; j < x.Length; j++)
+            {
+                y[k] += x[j] * Complex.FromPolarCoordinates(1, -2 * Math.PI * j * k / x.Length);
+            }
+        }
+
+        return y;
+    }
+
+    [Test]
+    [NotInParallel("fft-plan-cache")]
+    public async Task FftPlanCache_RepeatedOneShotCalls_ReusePlan_AndStayCorrect()
+    {
+        const int N = 50; // a size no other test uses, so the cache entry is ours
+        var rnd = new Random(31);
+        FftPlanCache.Clear();
+        for (int round = 0; round < 4; round++)
+        {
+            Complex[] x = [.. Enumerable.Range(0, N).Select(_ => new Complex(rnd.NextDouble(), rnd.NextDouble()))];
+            using var input = new DeviceBuffer<Complex>(N);
+            input.CopyFrom(x);
+            using var output = await FftPlan.FftAsync(input, [N]);
+            Complex[] got = output.ToArray(), want = NaiveDft(x);
+            for (int k = 0; k < N; k++)
+            {
+                await Assert.That((got[k] - want[k]).Magnitude).IsLessThan(1e-9);
+            }
+        }
+
+        await Assert.That(FftPlanCache.Hits).IsGreaterThanOrEqualTo(3L);
+        await Assert.That(FftPlanCache.Count).IsGreaterThanOrEqualTo(1);
+    }
+
+    [Test]
+    [NotInParallel("fft-plan-cache")]
+    public async Task FftPlanCache_ConcurrentCalls_AndExternalStream_AreCorrect()
+    {
+        const int Rows = 6, Cols = 20;
+        var rnd = new Random(41);
+        double[][] signals = [.. Enumerable.Range(0, 8).Select(_ => Enumerable.Range(0, Rows * Cols).Select(_ => rnd.NextDouble()).ToArray())];
+
+        async Task<double> RoundTripError(double[] x, CudaStream? stream)
+        {
+            using var real = new DeviceBuffer<double>(x.Length);
+            real.CopyFrom(x);
+            using var spec = await FftPlan.RFftAsync(real, [Rows, Cols], stream: stream);
+            using var back = await FftPlan.IRFftAsync(spec, [Rows, Cols], stream: stream);
+            double[] y = back.ToArray();
+            return y.Select((v, i) => Math.Abs(v / (Rows * Cols) - x[i])).Max();
+        }
+
+        double[] errors = await Task.WhenAll(signals.Select(s => Task.Run(() => RoundTripError(s, null))));
+        foreach (double e in errors)
+        {
+            await Assert.That(e).IsLessThan(1e-9);
+        }
+
+        using var external = new CudaStream();
+        await Assert.That(await RoundTripError(signals[0], external)).IsLessThan(1e-9);
+        await Assert.That(FftPlanCache.Count).IsLessThanOrEqualTo(FftPlanCache.MaxEntries);
+    }
+
+    [Test]
+    [NotInParallel("fft-plan-cache")]
+    public async Task FftPlanCache_Disabled_DoesNotCache()
+    {
+        bool previous = FftPlanCache.Enabled;
+        FftPlanCache.Enabled = false; // first, so no plan is returned between Clear and the assertions
+        FftPlanCache.Clear();
+        try
+        {
+            using var input = new DeviceBuffer<Complex>(36);
+            input.Clear();
+            using var a = await FftPlan.FftAsync(input, [36]);
+            using var b = await FftPlan.FftAsync(input, [36]);
+            await Assert.That(FftPlanCache.Count).IsEqualTo(0);
+            await Assert.That(FftPlanCache.Hits).IsEqualTo(0L);
+        }
+        finally
+        {
+            FftPlanCache.Enabled = previous;
+        }
+    }
+
     // ── Fft.EstimateWorkspaceSize (nvmath.fft.estimate_workspace_size) ──────
 
     [Test]

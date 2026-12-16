@@ -53,3 +53,14 @@ Complex-to-real (C2R) plans execute from a private copy of the input, because cu
 | `static Task<DeviceBuffer<float>> RFftAsync(DeviceBuffer<float> input, long[] shape, ...)` | Single-precision real-to-complex FFT. .NET has no single-precision complex type, so the result is interleaved `(re, im)` floats (`2 * (n/2+1)` per row). |
 | `static Task<DeviceBuffer<double>> IRFftAsync(DeviceBuffer<Complex> input, long[] outputShape, ...)` | Double-precision complex-to-real inverse FFT. |
 | `static Task<DeviceBuffer<float>> IRFftAsync(DeviceBuffer<float> input, long[] outputShape, ...)` | Single-precision complex-to-real inverse FFT; input is interleaved `(re, im)` floats. |
+
+## `FftPlanCache` (static)
+
+The one-shot helpers (`FftAsync`, `IFftAsync`, `RFftAsync`, `IRFftAsync`) reuse idle cuFFT plans for repeated problems (same device, shape, axes, type, precision, in-place flag and normalization), so only the first call pays for plan creation. Concurrent calls each get their own plan. Cached plans run on a private stream; when you pass a `stream` the plan waits for the work already queued on it. Plans made with the `Fft` constructor are never cached.
+
+| Member | Description |
+|---|---|
+| `bool Enabled` | Caching on or off (default `true`). |
+| `int MaxEntries` | Idle plans kept (default 16); beyond it the least recently used plan is disposed. |
+| `int Count`, `long Hits`, `long Misses` | Observability. |
+| `void Clear()` | Disposes all idle plans (freeing their work areas) and resets the counters. |
