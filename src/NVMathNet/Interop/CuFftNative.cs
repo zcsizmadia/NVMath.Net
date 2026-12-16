@@ -48,6 +48,10 @@ public enum CuFftResult : int
     MissingDependency = 0x11,
     /// <summary>NVRTC JIT compilation failed.</summary>
     NvrtcFailure   = 0x12,
+    /// <summary>nvJitLink failed to link an LTO callback (for example a symbol was not found).</summary>
+    NvJitLinkFailure = 0x13,
+    /// <summary>NVSHMEM failure (multi-GPU cuFFTMp).</summary>
+    NvshmemFailure = 0x14,
 }
 
 /// <summary>
@@ -83,7 +87,7 @@ public enum CuFftDirection : int
 /// <summary>
 /// Raw P/Invoke bindings for the cuFFT library.
 /// </summary>
-public static unsafe class CuFftNative
+public static unsafe partial class CuFftNative
 {
     private const string LibWindows = "cufft64_12.dll";
     private const string LibLinux   = "libcufft.so.12";

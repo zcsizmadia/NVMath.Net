@@ -30,6 +30,11 @@ public sealed class CudaDevice
     /// <summary>Returns a <see cref="CudaDevice"/> that wraps the currently active CUDA device.</summary>
     public static CudaDevice GetCurrent() => new(CudaRuntime.GetDevice());
 
+    /// <summary>Compute capability of the device, e.g. (8, 6) for an Ampere laptop GPU.</summary>
+    public (int Major, int Minor) ComputeCapability =>
+        (CudaRuntime.DeviceGetAttribute(CudaRuntime.DevAttrComputeCapabilityMajor, DeviceId),
+         CudaRuntime.DeviceGetAttribute(CudaRuntime.DevAttrComputeCapabilityMinor, DeviceId));
+
     /// <summary>Sets this device as the current CUDA device for the calling thread.</summary>
     public void SetAsCurrent() => CudaRuntime.SetDevice(DeviceId);
 

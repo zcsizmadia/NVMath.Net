@@ -63,7 +63,7 @@ public enum CudaMemcpyKind : int
 /// Raw P/Invoke bindings for the CUDA Runtime API (<c>cudart</c>).
 /// All methods are loaded lazily via <see cref="NativeLibraryLoader"/>.
 /// </summary>
-public static unsafe class CudaRuntime
+public static unsafe partial class CudaRuntime
 {
     // ── Library names ────────────────────────────────────────────────────────
     private const string LibWindows = "cudart64_13.dll";

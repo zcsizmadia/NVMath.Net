@@ -3,6 +3,7 @@
 
 using System.Numerics;
 using NVMathNet.Fft;
+using NVMathNet.Interop;
 using NVMathNet.LinAlg;
 using NVMathNet.Solver;
 using NVMathNet.Tensor;
@@ -464,6 +465,157 @@ public sealed class NVMathPython10ParityTests
         await perm.ExecuteAsync(a, b, new Complex(2, 0));
         await perm.SynchronizeAsync();
         await Assert.That(b.ToArray()[0]).IsEqualTo(2f);
+    }
+
+    // ── FFT LTO callbacks (#112) ─────────────────────────────────────────────
+
+    // C++ linkage here, extern "C" in the epilog: Compile's wrapper handles both.
+    private const string ScaleProlog = """
+        __device__ cufftDoubleComplex scale_prolog(void* dataIn, unsigned long long offset, void* callerInfo, void* sharedPtr)
+        {
+            cufftDoubleComplex v = ((cufftDoubleComplex*)dataIn)[offset];
+            v.x *= 2.0; v.y *= 2.0;
+            return v;
+        }
+        """;
+
+    // Multiplies each output element by the double that callerInfo points to.
+    private const string CallerInfoEpilog = """
+        extern "C" __device__ void info_epilog(void* dataOut, unsigned long long offset, cufftDoubleComplex element, void* callerInfo, void* sharedPtr)
+        {
+            double s = *(double*)callerInfo;
+            element.x *= s; element.y *= s;
+            ((cufftDoubleComplex*)dataOut)[offset] = element;
+        }
+        """;
+
+    [Test]
+    [NotInParallel("fft-plan-cache")]
+    public async Task FftCallbacks_PrologAndEpilog_ApplyAndBypassPlanCache()
+    {
+        const int N = 40;
+        Complex[] x = RandomComplex(N, 91);
+        Complex[] plain = NaiveDft(x);
+        using var input = new DeviceBuffer<Complex>(N);
+        input.CopyFrom(x);
+        using var scale = new DeviceBuffer<double>(1);
+        scale.CopyFrom([-3.0]);
+
+        var prolog = FftCallback.Compile(ScaleProlog, "scale_prolog", CuFftCallbackType.LoadComplexDouble);
+        var epilog = FftCallback.Compile(CallerInfoEpilog, "info_epilog", CuFftCallbackType.StoreComplexDouble, scale.PointerAsInt);
+        await Assert.That(prolog.LtoIr.Length).IsGreaterThan(0);
+
+        // Prolog only (twice: a cached plain plan must never be used for it), then epilog with caller info, then both.
+        for (int round = 0; round < 2; round++)
+        {
+            using var y = await FftPlan.FftAsync(input, [N], options: new FftOptions { Prolog = prolog });
+            await AssertClose(y.ToArray(), [.. plain.Select(v => 2 * v)], 1e-9);
+        }
+
+        using (var y = await FftPlan.FftAsync(input, [N], options: new FftOptions { Epilog = epilog }))
+        {
+            await AssertClose(y.ToArray(), [.. plain.Select(v => -3 * v)], 1e-9);
+        }
+
+        using (var y = await FftPlan.FftAsync(input, [N], options: new FftOptions { Prolog = prolog, Epilog = epilog }))
+        {
+            await AssertClose(y.ToArray(), [.. plain.Select(v => -6 * v)], 1e-9);
+        }
+
+        // And a plain transform of the same problem is unaffected.
+        using (var y = await FftPlan.FftAsync(input, [N]))
+        {
+            await AssertClose(y.ToArray(), plain, 1e-9);
+        }
+    }
+
+    [Test]
+    public async Task FftCallbacks_RealPrologAndRealEpilog_SinglePrecision()
+    {
+        // R2C with a real prolog (Hann window), then C2R with a real epilog (divide by N).
+        const int N = 32;
+        const string window = """
+            extern "C" __device__ cufftReal hann(void* dataIn, unsigned long long offset, void* callerInfo, void* sharedPtr)
+            {
+                const float pi = 3.14159265358979f;
+                float w = 0.5f - 0.5f * cosf(2.0f * pi * (float)offset / 32.0f);
+                return ((cufftReal*)dataIn)[offset] * w;
+            }
+            """;
+        const string normalize = """
+            extern "C" __device__ void normalize(void* dataOut, unsigned long long offset, cufftReal element, void* callerInfo, void* sharedPtr)
+            {
+                ((cufftReal*)dataOut)[offset] = element / 32.0f;
+            }
+            """;
+
+        var rnd = new Random(93);
+        float[] x = [.. Enumerable.Range(0, N).Select(_ => (float)rnd.NextDouble())];
+        float[] windowed = [.. x.Select((v, i) => v * (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / N)))];
+        using var input = new DeviceBuffer<float>(N);
+        input.CopyFrom(x);
+
+        using var spec = await FftPlan.RFftAsync(input, [N], options: new FftOptions { Prolog = FftCallback.Compile(window, "hann", CuFftCallbackType.LoadReal) });
+        using var back = await FftPlan.IRFftAsync(spec, [N], options: new FftOptions { Epilog = FftCallback.Compile(normalize, "normalize", CuFftCallbackType.StoreReal) });
+        float[] got = back.ToArray();
+        for (int i = 0; i < N; i++)
+        {
+            await Assert.That(Math.Abs(got[i] - windowed[i])).IsLessThan(1e-5f);
+        }
+    }
+
+    [Test]
+    public async Task FftCallback_CompileError_ThrowsWithLog()
+    {
+        var ex = await Assert.That(() => FftCallback.Compile("__device__ int broken( {", "broken", CuFftCallbackType.LoadComplex))
+            .Throws<NvrtcException>();
+        await Assert.That(ex!.Message).Contains("broken");
+    }
+
+    [Test]
+    public async Task FftCallback_WrongKindForTransform_Throws()
+    {
+        // A single-precision complex prolog attached to a double-precision C2C plan.
+        var prolog = FftCallback.Compile(
+            "__device__ cufftComplex id(void* d, unsigned long long o, void* i, void* s) { return ((cufftComplex*)d)[o]; }",
+            "id", CuFftCallbackType.LoadComplex);
+        await using var fft = new FftPlan([16], options: new FftOptions { Prolog = prolog }, doublePrecision: true);
+        await Assert.That(() => fft.Plan()).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task FftCallback_FromRawLtoIr_WithCanonicalName()
+    {
+        // LTO-IR built outside FftCallback.Compile must define the canonical symbol itself.
+        string source = FftCallback.Prelude + """
+            __device__ cufftComplex cufftJITCallbackLoadComplex(void* d, unsigned long long o, void* info, void* s)
+            {
+                cufftComplex v = ((cufftComplex*)d)[o];
+                v.x = -v.x; v.y = -v.y;
+                return v;
+            }
+            """;
+        var (major, minor) = CudaDevice.GetCurrent().ComputeCapability;
+        byte[] ltoIr = NvrtcNative.CompileToLtoIr(source, "raw.cu", ["-dlto", "-rdc=true", $"-arch=compute_{major}{minor}"]);
+        var prolog = new FftCallback(ltoIr, CuFftCallbackType.LoadComplex);
+        await Assert.That(prolog.SymbolName).IsEqualTo("cufftJITCallbackLoadComplex");
+
+        const int N = 8;
+        float[] delta = new float[2 * N];
+        delta[0] = 1; // complex64 delta, interleaved
+        using var buffer = new DeviceBuffer<float>(2 * N);
+        using var output = new DeviceBuffer<float>(2 * N);
+        buffer.CopyFrom(delta);
+        await using var fft = new FftPlan([N], options: new FftOptions { Prolog = prolog, Blocking = true });
+        fft.Plan();
+        fft.ResetOperand(buffer.PointerAsInt, output.PointerAsInt);
+        fft.Execute();
+        float[] got = output.ToArray();
+        for (int k = 0; k < N; k++)
+        {
+            await Assert.That(got[2 * k]).IsEqualTo(-1f);
+            await Assert.That(got[2 * k + 1]).IsEqualTo(0f);
+        }
     }
 
     // ── Fft.EstimateWorkspaceSize (nvmath.fft.estimate_workspace_size) ──────
