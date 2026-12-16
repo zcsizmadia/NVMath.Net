@@ -96,7 +96,7 @@ Missing XML doc comments (`CS1591`) are treated as **errors** for library projec
 | cuSOLVER | `cusolver64_12.dll` | `libcusolver.so.12` | 12.x |
 | cuRAND | `curand64_10.dll` | `libcurand.so.10` | 10.x |
 | cuTENSOR | `cutensor.dll` | `libcutensor.so.2` | 2.x |
-| cuDSS | `cudss64_0.dll` | `libcudss.so.0` | 0.x |
+| cuDSS | `cudss64_1.dll` (or `cudss64_0.dll`) | `libcudss.so.1` (or `libcudss.so.0`) | 1.x preferred, 0.x fallback |
 | NVRTC (FFT callbacks only) | `nvrtc64_130_0.dll` | `libnvrtc.so.13` | CUDA 13.x |
 | nvJitLink (loaded by cuFFT for FFT callbacks) | `nvJitLink_130_0.dll` | `libnvJitLink.so.13` | CUDA 13.x |
 

@@ -33,7 +33,39 @@ public static class NativeLibraryLoader
     }
 
     /// <summary>Loads or retrieves a cached handle for <paramref name="libraryName"/>.</summary>
-    public static nint GetOrLoad(string libraryName)
+    public static nint GetOrLoad(string libraryName) => Load(libraryName, throwOnFailure: true);
+
+    /// <summary>
+    /// Loads or retrieves a cached handle for <paramref name="libraryName"/> like <see cref="GetOrLoad"/>, but returns
+    /// <c>false</c> instead of throwing when the library cannot be found.
+    /// </summary>
+    public static bool TryGetOrLoad(string libraryName, out nint handle)
+    {
+        handle = Load(libraryName, throwOnFailure: false);
+        return handle != 0;
+    }
+
+    /// <summary>
+    /// Returns the first of <paramref name="libraryNames"/> that loads (in order of preference), for libraries whose
+    /// file name carries the major version (e.g. <c>cudss64_1.dll</c>, then <c>cudss64_0.dll</c>). Throws the load
+    /// error of the last candidate when none loads.
+    /// </summary>
+    public static string ResolveFirst(params string[] libraryNames)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(libraryNames.Length);
+        for (int i = 0; i < libraryNames.Length - 1; i++)
+        {
+            if (TryGetOrLoad(libraryNames[i], out _))
+            {
+                return libraryNames[i];
+            }
+        }
+
+        GetOrLoad(libraryNames[^1]);
+        return libraryNames[^1];
+    }
+
+    private static nint Load(string libraryName, bool throwOnFailure)
     {
         bool onSearchPath;
         nint handle;
@@ -47,7 +79,11 @@ public static class NativeLibraryLoader
             onSearchPath = NativeLibrary.TryLoad(libraryName, out handle);
             if (!onSearchPath)
             {
-                handle = LoadFromKnownPaths(libraryName);
+                handle = LoadFromKnownPaths(libraryName, throwOnFailure);
+                if (handle == 0)
+                {
+                    return 0;
+                }
             }
 
             _handles[libraryName] = handle;
@@ -62,9 +98,9 @@ public static class NativeLibraryLoader
 
     /// <summary>
     /// Probes well-known CUDA Toolkit installation directories when the library
-    /// is not on the default search path.
+    /// is not on the default search path. Returns 0 when nothing loads and <paramref name="throwOnFailure"/> is false.
     /// </summary>
-    private static nint LoadFromKnownPaths(string libraryName)
+    private static nint LoadFromKnownPaths(string libraryName, bool throwOnFailure)
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
@@ -124,7 +160,7 @@ public static class NativeLibraryLoader
         }
 
         // Fall back to the original load which will throw a descriptive exception
-        return NativeLibrary.Load(libraryName);
+        return throwOnFailure ? NativeLibrary.Load(libraryName) : 0;
     }
 
     /// <summary>
@@ -147,7 +183,7 @@ public static class NativeLibraryLoader
             }
         }
 
-        // cuDSS: bin/<cuda-major> and bin (its helper libraries sit next to cudss64_0.dll)
+        // cuDSS: bin/<cuda-major> and bin (its helper libraries sit next to cudss64_<major>.dll)
         string cuDssBase = Path.Combine(programFiles, "NVIDIA cuDSS");
         if (Directory.Exists(cuDssBase))
         {

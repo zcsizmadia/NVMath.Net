@@ -234,7 +234,9 @@ public sealed class SparseDirectSolverTests
         dVal.CopyFrom(new[] { 1.0, 0.0, 1.0 }.AsSpan());
         using var matrix = new CsrMatrix<double>(3, 3, dRow, dCol, dVal);
 
-        using var solver = new SparseDirectSolver<double>(matrix);
+        // cuDSS 1.0 no longer perturbs a zero pivot by default (the solve gives NaN); the scaled epsilon algorithm
+        // gives the same behaviour on 0.x and 1.x.
+        using var solver = new SparseDirectSolver<double>(matrix, new DirectSolverOptions { PivotEpsilonAlgorithm = CuDssPivotEpsilonAlg.Scaled });
         bool reported = false;
         try
         {

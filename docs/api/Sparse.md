@@ -52,7 +52,7 @@ The generic-API methods take scalars as `T` (matching the matrix element type); 
 
 ## `SparseDirectSolver<T>` (cuDSS)
 
-Sparse direct solver for `A·X = B` backed by NVIDIA cuDSS (`cudss64_0.dll` / `libcudss.so.0` must be on the library path). `T` is `float` or `double`. The CSR matrix must have sorted column indices and must outlive the solver. Mirrors the staged workflow of nvmath-python's `DirectSolver`.
+Sparse direct solver for `A·X = B` backed by NVIDIA cuDSS (cuDSS 1.x `cudss64_1.dll` / `libcudss.so.1` is used when found, otherwise 0.x `cudss64_0.dll` / `libcudss.so.0`; it must be on the library path or in the standard install location). `T` is `float` or `double`. The CSR matrix must have sorted column indices and must outlive the solver. Mirrors the staged workflow of nvmath-python's `DirectSolver`.
 
 ```csharp
 using var solver = new SparseDirectSolver<double>(matrix);
@@ -68,6 +68,7 @@ solver.Refactorize();       // reuses the analysis
 | `SparseDirectSolver(CsrMatrix<T> matrix, DirectSolverOptions? options = null, CudaStream? stream = null)` | Creates the solver (square matrix required). |
 | `void Analyze()` / `Factorize()` / `Refactorize()` | The solver phases. `Factorize` and `Solve` run earlier phases implicitly. `Factorize`/`Refactorize` throw `InvalidOperationException` if cuDSS reports a failure. |
 | `void Solve(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs = 1)` | Solves for column-major `n × nrhs` right-hand sides; `x` must not alias `b`. |
+| `void Solve(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs, long ldb, long ldx)` | Right-hand sides and solutions with padding between columns (leading dimensions `ldb`, `ldx` ≥ n), like nvmath-python 1.1's padded batched RHS. Padding is neither read nor written. |
 | `void SetValues(DeviceBuffer<T> values)` | Points the solver at a different values array (same pattern); call `Refactorize` afterwards. |
 | `Task AnalyzeAsync / FactorizeAsync / RefactorizeAsync / SolveAsync` | Thread-pool versions. |
 | `long FactorNonZeros`, `int PerturbedPivots` | Statistics from the last factorisation. |
@@ -77,7 +78,9 @@ solver.Refactorize();       // reuses the analysis
 
 `DirectSolverOptions`: `Structure` (`General` = LU, `Symmetric` = LDLᵀ, `SymmetricPositiveDefinite` = Cholesky), `View` (`Full`, `Lower`, `Upper` — which triangle is stored for symmetric/SPD matrices), `Reordering` (`CuDssReorderingAlg`), `RefinementSteps` (iterative refinement, default 0).
 
-cuDSS 0.8 options (nvmath-python's plan / factorization / solution preferences); each defaults to the library's own choice: `RefinementTolerance`, `FactorizationAlgorithm` (`CuDssFactorizationAlg`), `SolveAlgorithm` (`CuDssSolveAlg`), `MatchingAlgorithm` (`CuDssMatchingAlg`, static pivoting), `PivotType` (`CuDssPivotType`), `PivotThreshold`, `PivotEpsilon`, `PivotEpsilonAlgorithm` (`CuDssPivotEpsilonAlg`), `HybridMemoryMode` + `HybridDeviceMemoryLimit` (factors in host memory, for systems that do not fit on the device), `HybridExecuteMode`, `DeterministicMode` (bitwise-reproducible results) and `NestedDissectionLevels`.
+cuDSS options (nvmath-python's plan / factorization / solution preferences); each defaults to the library's own choice: `RefinementTolerance`, `FactorizationAlgorithm` (`CuDssFactorizationAlg`), `SolveAlgorithm` (`CuDssSolveAlg`), `MatchingAlgorithm` (`CuDssMatchingAlg`, static pivoting), `PivotType` (`CuDssPivotType`), `PivotThreshold`, `PivotEpsilon`, `PivotEpsilonAlgorithm` (`CuDssPivotEpsilonAlg`), `HybridMemoryMode` + `HybridDeviceMemoryLimit` (factors in host memory, for systems that do not fit on the device), `HybridExecuteMode`, `DeterministicMode` (bitwise-reproducible results) and `NestedDissectionLevels`.
+
+> **cuDSS 1.0 behaviour change:** by default cuDSS 1.0 no longer perturbs a zero pivot of a singular general matrix, so the solution contains NaN (0.x replaced the pivot and returned huge values). Neither version reports this through `Factorize`. Set `PivotEpsilonAlgorithm = CuDssPivotEpsilonAlg.Scaled` to get the 0.x behaviour on both, with `PerturbedPivots` counting the perturbed pivots. cuDSS 1.0 also matches by default (`MatchingAlgorithm` `Auto`) and supports `CuDssPivotType.BunchKaufman`.
 
 ### CSC, COO triangular solves, empty products
 

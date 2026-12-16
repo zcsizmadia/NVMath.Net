@@ -12,7 +12,7 @@ you actually call.
 | Linear algebra | cuBLAS, cuBLASLt | `cublas64_13.dll`, `cublasLt64_13.dll` | `libcublas.so.13`, `libcublasLt.so.13` | 13.x |
 | FFT | cuFFT | `cufft64_12.dll` | `libcufft.so.12` | 12.x |
 | Sparse | cuSPARSE | `cusparse64_12.dll` | `libcusparse.so.12` | 12.x |
-| Sparse direct solver | cuDSS | `cudss64_0.dll` | `libcudss.so.0` | 0.x |
+| Sparse direct solver | cuDSS | `cudss64_1.dll` (or `cudss64_0.dll`) | `libcudss.so.1` (or `libcudss.so.0`) | 1.x, or 0.x |
 | Dense solvers | cuSOLVER (+ cuBLAS) | `cusolver64_12.dll` | `libcusolver.so.12` | 12.x |
 | Random numbers | cuRAND | `curand64_10.dll` | `libcurand.so.10` | 10.x |
 | Tensors | cuTENSOR | `cutensor.dll` | `libcutensor.so.2` | 2.x |

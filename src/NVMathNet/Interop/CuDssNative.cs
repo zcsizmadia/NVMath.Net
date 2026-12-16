@@ -226,6 +226,8 @@ public enum CuDssPivotType : int
     Diagonal = 4,
     /// <summary>Local block pivoting (general; AMD and nested dissection).</summary>
     LocalBlock = 5,
+    /// <summary>Bunch-Kaufman pivoting (symmetric / Hermitian indefinite). Supported from cuDSS 1.0; reserved in 0.x.</summary>
+    BunchKaufman = 6,
 }
 
 /// <summary>Solver data parameters (<c>cudssDataParam_t</c>).</summary>
@@ -255,17 +257,23 @@ public sealed class CuDssException(int code, string message) : Exception(message
 }
 
 /// <summary>
-/// Raw bindings for cuDSS (sparse direct solver). Signatures verified against <c>cudss.h</c> 0.8.
+/// Raw bindings for cuDSS (sparse direct solver). Signatures verified against <c>cudss.h</c> 0.8 and 1.0: every
+/// function and enum value bound here is unchanged between them (1.0 renamed <c>cudssDataType_t</c> to
+/// <c>cudaDataType_t</c> with the same values). cuDSS 1.x (<c>cudss64_1.dll</c> / <c>libcudss.so.1</c>) is preferred,
+/// 0.x is the fallback.
 /// </summary>
 public static unsafe class CuDssNative
 {
-    private const string LibWindows = "cudss64_0.dll";
-    private const string LibLinux = "libcudss.so.0";
+    private static readonly string[] LibWindows = ["cudss64_1.dll", "cudss64_0.dll"];
+    private static readonly string[] LibLinux = ["libcudss.so.1", "libcudss.so.0"];
 
-    private static readonly string LibName =
-        RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? LibWindows : LibLinux;
+    private static readonly Lazy<string> _libName = new(() =>
+        NativeLibraryLoader.ResolveFirst(RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? LibWindows : LibLinux));
 
-    private static nint Fn(string name) => NativeLibraryLoader.GetExport(LibName, name);
+    /// <summary>The cuDSS library file that was loaded (resolved on first use).</summary>
+    public static string LibraryName => _libName.Value;
+
+    private static nint Fn(string name) => NativeLibraryLoader.GetExport(_libName.Value, name);
 
     /// <summary>Throws <see cref="CuDssException"/> if <paramref name="status"/> is not success.</summary>
     public static void Check(CuDssStatus status, string? context = null)

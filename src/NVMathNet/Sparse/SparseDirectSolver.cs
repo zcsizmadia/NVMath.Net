@@ -57,7 +57,10 @@ public sealed class DirectSolverOptions
     /// <summary>Solve algorithm. Default: library default.</summary>
     public CuDssSolveAlg SolveAlgorithm { get; set; } = CuDssSolveAlg.Default;
 
-    /// <summary>Matching (static pivoting) algorithm; <c>null</c> (default) keeps the library default (no matching).</summary>
+    /// <summary>
+    /// Matching (static pivoting) algorithm; <c>null</c> (default) keeps the library default (no matching in cuDSS 0.x,
+    /// <see cref="CuDssMatchingAlg.Auto"/> in cuDSS 1.0).
+    /// </summary>
     public CuDssMatchingAlg? MatchingAlgorithm { get; set; }
 
     /// <summary>Pivoting strategy. Default: <see cref="CuDssPivotType.Auto"/>.</summary>
@@ -69,7 +72,12 @@ public sealed class DirectSolverOptions
     /// <summary>Value that replaces too-small pivots; <c>null</c> (default) keeps the library default.</summary>
     public double? PivotEpsilon { get; set; }
 
-    /// <summary>How the pivot epsilon is chosen. Default: library default.</summary>
+    /// <summary>
+    /// How tiny or zero pivots are perturbed. Default: the library default, which changed in cuDSS 1.0: a zero pivot
+    /// of a singular general matrix is no longer perturbed, so the solution contains NaN instead of huge values. Set
+    /// <see cref="CuDssPivotEpsilonAlg.Scaled"/> for the cuDSS 0.x behaviour, where
+    /// <see cref="SparseDirectSolver{T}.PerturbedPivots"/> counts the perturbed pivots.
+    /// </summary>
     public CuDssPivotEpsilonAlg PivotEpsilonAlgorithm { get; set; } = CuDssPivotEpsilonAlg.Default;
 
     /// <summary>
@@ -97,10 +105,11 @@ public sealed class DirectSolverOptions
 /// <list type="number">
 ///   <item><description><see cref="Analyze"/> — reordering and symbolic factorisation (depends only on the sparsity pattern).</description></item>
 ///   <item><description><see cref="Factorize"/> — numerical factorisation.</description></item>
-///   <item><description><see cref="Solve"/> — forward/backward substitution; call repeatedly for new right-hand sides.</description></item>
+///   <item><description><see cref="Solve(DeviceBuffer{T}, DeviceBuffer{T}, int)"/> — forward/backward substitution; call repeatedly for new right-hand sides.</description></item>
 ///   <item><description>Change the values of A in place and call <see cref="Refactorize"/> to reuse the analysis.</description></item>
 /// </list>
-/// Requires the cuDSS runtime library (<c>cudss64_0.dll</c> / <c>libcudss.so.0</c>) on the library path.
+/// Requires the cuDSS runtime library on the library path: cuDSS 1.x (<c>cudss64_1.dll</c> / <c>libcudss.so.1</c>)
+/// is used when present, otherwise 0.x (<c>cudss64_0.dll</c> / <c>libcudss.so.0</c>).
 /// The CSR matrix must have sorted column indices and must outlive this solver.
 /// </summary>
 /// <typeparam name="T"><see cref="float"/>, <see cref="double"/> or <see cref="System.Numerics.Complex"/> (double-precision complex; use the Hermitian structures for Hermitian matrices).</typeparam>
@@ -304,7 +313,7 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
     }
 
     /// <summary>
-    /// Points the solver at a different values array (same sparsity pattern). <see cref="Solve"/> refactorises
+    /// Points the solver at a different values array (same sparsity pattern). <see cref="Solve(DeviceBuffer{T}, DeviceBuffer{T}, int)"/> refactorises
     /// automatically afterwards; call <see cref="Refactorize"/> explicitly to do it earlier.
     /// </summary>
     public unsafe void SetValues(DeviceBuffer<T> values)
@@ -326,16 +335,38 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
     /// <param name="b">Right-hand sides, column-major <c>n × nrhs</c> (leading dimension n).</param>
     /// <param name="x">Solution, column-major <c>n × nrhs</c>; must not alias <paramref name="b"/>.</param>
     /// <param name="nrhs">Number of right-hand sides.</param>
-    public unsafe void Solve(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs = 1)
+    public void Solve(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs = 1) => Solve(b, x, nrhs, _matrix.Rows, _matrix.Rows);
+
+    /// <summary>
+    /// Solves <c>A·X = B</c> for right-hand sides stored with padding between columns, like nvmath-python 1.1's
+    /// batched RHS with padding. Column <c>j</c> of B starts at element <c>j·ldb</c> and column <c>j</c> of X at
+    /// <c>j·ldx</c>; the padding elements are neither read nor written. Runs <see cref="Factorize"/> first if it has
+    /// not been done.
+    /// </summary>
+    /// <param name="b">Right-hand sides, column-major <c>n × nrhs</c> with leading dimension <paramref name="ldb"/>.</param>
+    /// <param name="x">Solution, column-major <c>n × nrhs</c> with leading dimension <paramref name="ldx"/>; must not alias <paramref name="b"/>.</param>
+    /// <param name="nrhs">Number of right-hand sides.</param>
+    /// <param name="ldb">Leading dimension of B (distance between columns, in elements); at least n.</param>
+    /// <param name="ldx">Leading dimension of X (distance between columns, in elements); at least n.</param>
+    public unsafe void Solve(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs, long ldb, long ldx)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(b);
         ArgumentNullException.ThrowIfNull(x);
         ArgumentOutOfRangeException.ThrowIfLessThan(nrhs, 1);
         long n = _matrix.Rows;
-        if (b.Length < n * nrhs || x.Length < n * nrhs)
+        ArgumentOutOfRangeException.ThrowIfLessThan(ldb, n);
+        ArgumentOutOfRangeException.ThrowIfLessThan(ldx, n);
+        long needB = (ldb * (nrhs - 1)) + n;
+        long needX = (ldx * (nrhs - 1)) + n;
+        if (b.Length < needB)
         {
-            throw new ArgumentException($"B and X must each hold at least {n * nrhs} elements.");
+            throw new ArgumentException($"B must hold at least {needB} elements (ldb·(nrhs−1) + n).", nameof(b));
+        }
+
+        if (x.Length < needX)
+        {
+            throw new ArgumentException($"X must hold at least {needX} elements (ldx·(nrhs−1) + n).", nameof(x));
         }
 
         if (!_factorized)
@@ -350,8 +381,8 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
         nint bDesc = 0, xDesc = 0;
         try
         {
-            bDesc = CuDssNative.MatrixCreateDn(n, nrhs, n, b.Pointer, _valueType);
-            xDesc = CuDssNative.MatrixCreateDn(n, nrhs, n, x.Pointer, _valueType);
+            bDesc = CuDssNative.MatrixCreateDn(n, nrhs, ldb, b.Pointer, _valueType);
+            xDesc = CuDssNative.MatrixCreateDn(n, nrhs, ldx, x.Pointer, _valueType);
             CuDssNative.Execute(_handle, CuDssPhase.Solve, _config, _data, _matrixDesc, xDesc, bDesc);
             _stream.Synchronize();
         }
@@ -378,9 +409,13 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
     /// <summary>Asynchronous version of <see cref="Refactorize"/> (runs on the thread pool).</summary>
     public Task RefactorizeAsync(CancellationToken ct = default) => Task.Run(Refactorize, ct);
 
-    /// <summary>Asynchronous version of <see cref="Solve"/> (runs on the thread pool).</summary>
+    /// <summary>Asynchronous version of <see cref="Solve(DeviceBuffer{T}, DeviceBuffer{T}, int)"/> (runs on the thread pool).</summary>
     public Task SolveAsync(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs = 1, CancellationToken ct = default) =>
         Task.Run(() => Solve(b, x, nrhs), ct);
+
+    /// <summary>Asynchronous version of <see cref="Solve(DeviceBuffer{T}, DeviceBuffer{T}, int, long, long)"/> (runs on the thread pool).</summary>
+    public Task SolveAsync(DeviceBuffer<T> b, DeviceBuffer<T> x, int nrhs, long ldb, long ldx, CancellationToken ct = default) =>
+        Task.Run(() => Solve(b, x, nrhs, ldb, ldx), ct);
 
     /// <summary>Number of non-zeros in the factors; available after <see cref="Factorize"/>.</summary>
     public unsafe long FactorNonZeros
@@ -421,7 +456,7 @@ public sealed class SparseDirectSolver<T> : IDisposable where T : unmanaged, INu
         }
     }
 
-    /// <summary>Number of iterative-refinement steps the last <see cref="Solve"/> performed.</summary>
+    /// <summary>Number of iterative-refinement steps the last <see cref="Solve(DeviceBuffer{T}, DeviceBuffer{T}, int)"/> performed.</summary>
     public unsafe int RefinementStepsPerformed
     {
         get

@@ -6,20 +6,34 @@ All notable changes to NVMath.Net are documented here. The format follows
 
 ## [1.1.0] - unreleased
 
-Features and fixes mirrored from nvmath-python 0.9 / 1.0. No breaking changes: all additions are new members or
+Features and fixes mirrored from nvmath-python 0.9 / 1.0 / 1.1. No breaking changes: all additions are new members or
 overloads, and the fixes turn silent memory corruption or wrong results into exceptions. FFT callbacks additionally
-need NVRTC and nvJitLink from the CUDA Toolkit at runtime.
+need NVRTC and nvJitLink from the CUDA Toolkit at runtime. cuDSS 1.x is now supported next to 0.x; note its changed
+pivot default below.
 
 ### Added
 
 - **`DenseDirectSolver<T>`** (`NVMathNet.Solver`): stateful dense solver (LU or Cholesky) for `float`, `double` and
   `Complex` that factorises once and solves many times, reusing its cuSOLVER handle and workspace
   (`nvmath.linalg.DirectSolver`).
+- **`DenseDirectSolver<T>` factorisation choice (nvmath-python 1.1):** `DenseMatrixStructure.SymmetricIndefinite`
+  (Bunch-Kaufman, `sytrf` / `Xsytrs`) next to LU and Cholesky; `upper` selects the triangle the symmetric
+  factorisations read (`uplo`); `TryFactorize` / `TryFactorizeAsync` return a `DenseFactorizeInfo` instead of throwing
+  (`return_info` / `FactorizeInfo`); `ReleaseWorkspace` frees the workspace between calls (`release_workspace`).
+- **cuDSS 1.0 support:** `cudss64_1.dll` / `libcudss.so.1` is loaded when present, with 0.x as the fallback. Every
+  binding used is unchanged between the two. `CuDssNative.LibraryName` reports the library that was loaded.
+- **`SparseDirectSolver<T>.Solve` with padded right-hand sides:** an overload with leading dimensions `ldb` / `ldx`
+  (nvmath-python 1.1's padded batched RHS).
+- **cuDSS 1.0 pivot default:** cuDSS 1.0 no longer perturbs a zero pivot of a singular general matrix by default, so
+  the solve returns NaN instead of huge values. `DirectSolverOptions.PivotEpsilonAlgorithm = CuDssPivotEpsilonAlg.Scaled`
+  restores the 0.x behaviour on both versions. `CuDssPivotType.BunchKaufman` (supported from cuDSS 1.0).
+- `NativeLibraryLoader.TryGetOrLoad` and `ResolveFirst` for libraries whose file name carries the major version.
 - **`Matmul.ExportAlgorithm` / `ImportAlgorithm`**: save the selected (e.g. autotuned) cuBLASLt algorithm and reuse it in a
   later run; imported algorithms are validated with `cublasLtMatmulAlgoCheck` (`Algorithm.as_numpy` / `from_numpy`).
 - **`Fft.EstimateWorkspaceSize`** and **`Fft.WorkspaceSize`**: the cuFFT work-area size without allocating
   (`nvmath.fft.estimate_workspace_size`).
-- Interop: `CuSolverNative.Spotrs` / `Dpotrs` / `Zpotrs`, `CuBlasNative.MatmulAlgoCheck`, `CuBlasNative.LtGetVersion`.
+- Interop: `CuSolverNative.Spotrs` / `Dpotrs` / `Zpotrs`, `CuBlasNative.MatmulAlgoCheck`, `CuBlasNative.LtGetVersion`,
+  `CuSolverNative.Ssytrf` / `Dsytrf` / `Zsytrf` (+ `*BufferSize`), `CuSolverNative.Xsytrs` / `XsytrsBufferSize`.
 - **`Fft.ReleaseOperands`**: forgets the operand pointers and frees the C2R input copy while keeping the plan
   (`release_operands`); repeated calls do nothing (#146).
 - **`FftPlanCache`**: the one-shot FFT helpers reuse idle cuFFT plans for repeated problems (LRU, 16 plans by default;
