@@ -97,6 +97,8 @@ Missing XML doc comments (`CS1591`) are treated as **errors** for library projec
 | cuRAND | `curand64_10.dll` | `libcurand.so.10` | 10.x |
 | cuTENSOR | `cutensor.dll` | `libcutensor.so.2` | 2.x |
 | cuDSS | `cudss64_0.dll` | `libcudss.so.0` | 0.x |
+| NVRTC (FFT callbacks only) | `nvrtc64_130_0.dll` | `libnvrtc.so.13` | CUDA 13.x |
+| nvJitLink (loaded by cuFFT for FFT callbacks) | `nvJitLink_130_0.dll` | `libnvJitLink.so.13` | CUDA 13.x |
 
 Native libraries are resolved via **`NativeLibraryLoader`** (lazy-loaded delegates — no `[DllImport]`). The native DLL directories must be on `PATH` (Windows) or `LD_LIBRARY_PATH` (Linux).
 

@@ -4,9 +4,11 @@ All notable changes to NVMath.Net are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - unreleased
 
-Features and fixes mirrored from nvmath-python 0.9 / 1.0.
+Features and fixes mirrored from nvmath-python 0.9 / 1.0. No breaking changes: all additions are new members or
+overloads, and the fixes turn silent memory corruption or wrong results into exceptions. FFT callbacks additionally
+need NVRTC and nvJitLink from the CUDA Toolkit at runtime.
 
 ### Added
 
