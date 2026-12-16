@@ -20,7 +20,10 @@ published. It publishes the package built by the **Build & Pack** workflow on `m
    publish it. The workflow then:
    - checks that the tag matches the project version and that `NVMath.Net.X.Y.Z.nupkg` exists,
    - attaches the package to the GitHub release,
-   - pushes it to NuGet.org (secret `NUGET_API_KEY`) and to GitHub Packages.
+   - pushes it to NuGet.org and to GitHub Packages. NuGet.org uses [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing):
+     the job exchanges its GitHub OIDC token for a short-lived API key, so no NuGet secret is stored. The policy on
+     nuget.org (owner `zcsizmadia`, repository `NVMath.Net`, workflow `release.yml`, no environment) must keep
+     matching the workflow: renaming `release.yml` or adding an environment breaks the push.
 6. **Verify**: the package appears on <https://www.nuget.org/packages/NVMath.Net>, and the documentation site
    (<https://zcsizmadia.github.io/NVMath.Net/>) shows the new API (it redeploys on every push to `main`).
 
