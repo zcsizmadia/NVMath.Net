@@ -1,5 +1,5 @@
 // DirectSolverSample — demonstrates the cuDSS sparse direct solver.
-// Requires a CUDA-capable GPU and the cuDSS runtime (cudss64_0.dll / libcudss.so.0) on the library path.
+// Requires a CUDA-capable GPU and the cuDSS runtime (cudss64_1.dll / libcudss.so.1, or 0.x: cudss64_0.dll / libcudss.so.0) on the library path.
 
 using NVMathNet;
 using NVMathNet.Sparse;

@@ -32,11 +32,16 @@ Stateful dense direct solver for `A·X = B`, modelled after nvmath-python's `nvm
 
 | Member | Description |
 |---|---|
-| `DenseDirectSolver(DeviceBuffer<T> a, int n, DenseMatrixStructure structure = General, CudaStream? stream = null)` | Copies the n×n column-major matrix. `General` uses LU (`getrf`/`getrs`); `PositiveDefinite` uses Cholesky (`potrf`/`potrs`) and reads the lower triangle. |
-| `void Factorize()` / `Task FactorizeAsync(...)` | Factorises the stored matrix. Throws `InvalidOperationException` if it is singular (LU) or not positive definite (Cholesky). |
+| `DenseDirectSolver(DeviceBuffer<T> a, int n, DenseMatrixStructure structure = General, CudaStream? stream = null)` | Copies the n×n column-major matrix. `General` uses LU (`getrf`/`getrs`); `PositiveDefinite` uses Cholesky (`potrf`/`potrs`); `SymmetricIndefinite` uses Bunch-Kaufman (`sytrf`/`sytrs`). The symmetric factorisations read the lower triangle. |
+| `DenseDirectSolver(DeviceBuffer<T> a, int n, DenseMatrixStructure structure, bool upper, CudaStream? stream = null)` | As above; `upper: true` makes `PositiveDefinite` and `SymmetricIndefinite` read the upper triangle instead (nvmath-python's `uplo`). |
+| `void Factorize()` / `Task FactorizeAsync(...)` | Factorises the stored matrix. Throws `InvalidOperationException` if it is singular (LU, Bunch-Kaufman) or not positive definite (Cholesky). |
+| `DenseFactorizeInfo TryFactorize()` / `Task<DenseFactorizeInfo> TryFactorizeAsync(...)` | Like `Factorize`, but returns the status instead of throwing (nvmath-python 1.1's `FactorizeInfo`): `Info` (the cuSOLVER `info`), `IsSuccess`, `Message`, `Structure`. |
 | `void Solve(DeviceBuffer<T> b, int nrhs = 1, bool transpose = false)` / `Task SolveAsync(...)` | Solves in place: `b` (n×nrhs) is overwritten with X. `transpose` solves with Aᵀ (for `PositiveDefinite`, real types only). |
 | `void SetMatrix(DeviceBuffer<T> a)` | Replaces the values of A; call `Factorize` again before solving. |
-| `int N`, `DenseMatrixStructure Structure`, `bool IsFactorized` | Problem description and state. |
+| `int N`, `DenseMatrixStructure Structure`, `bool Upper`, `bool IsFactorized` | Problem description and state. |
+| `bool ReleaseWorkspace { get; set; }` | When `true`, frees the device workspace after every factorisation and solve (nvmath-python 1.1's `release_workspace`). Default `false`. |
+
+Choosing the factorisation from what is known about A mirrors the `qualifiers` of nvmath-python 1.1's `DirectSolver`: positive definite → `PositiveDefinite` (Cholesky), symmetric but possibly indefinite → `SymmetricIndefinite` (Bunch-Kaufman), anything else → `General` (LU). For `Complex`, `SymmetricIndefinite` means complex symmetric (`Aᵀ = A`), not Hermitian: cuSOLVER has no Hermitian-indefinite factorisation.
 
 ```csharp
 using var solver = new DenseDirectSolver<double>(a, n);

@@ -37,7 +37,7 @@ ownership and no native build step (the NVIDIA libraries are loaded at run time)
 | NVIDIA GPU | Compute capability 7.0+ recommended |
 | CUDA Toolkit | 13.x (runtime, cuBLAS, cuBLASLt, cuFFT 12, cuSPARSE 12, cuSOLVER 12, cuRAND 10) |
 | cuTENSOR (tensor module) | 2.x (`cutensor.dll` / `libcutensor.so.2`) |
-| cuDSS (`SparseDirectSolver`) | 0.x (`cudss64_0.dll` / `libcudss.so.0`) |
+| cuDSS (`SparseDirectSolver`) | 1.x (`cudss64_1.dll` / `libcudss.so.1`), or 0.x (`cudss64_0.dll` / `libcudss.so.0`) |
 
 Libraries are loaded **lazily on first use**, so you only need the ones for the modules you call. On Windows the CUDA
 Toolkit, cuTENSOR and cuDSS default install folders are searched automatically; otherwise put the folder containing the
