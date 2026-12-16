@@ -17,6 +17,7 @@ jobs:
       actions: read     # To download from build.yml
       contents: write   # To upload assets to the Release
       packages: write   # To push to GitHub Packages
+      id-token: write   # For NuGet.org trusted publishing (OIDC)
 
     steps:
       - uses: actions/checkout@v7
@@ -74,11 +75,19 @@ jobs:
         run: |
           gh release upload ${{ github.event.release.tag_name }} "$TARGET_NUPKG" --clobber
 
+      # Trusted publishing: exchanges the workflow's OIDC token for a short-lived NuGet API key.
+      # Requires a matching policy on nuget.org (owner zcsizmadia, repo NVMath.Net, workflow release.yml).
+      - name: NuGet login (trusted publishing)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: zcsizmadia
+
       - name: Publish to NuGet.org
         shell: bash
         run: |
           dotnet nuget push "$TARGET_NUPKG" \
-            --api-key "${{ secrets.NUGET_API_KEY }}" \
+            --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
             --source "https://api.nuget.org/v3/index.json" \
             --skip-duplicate
 
