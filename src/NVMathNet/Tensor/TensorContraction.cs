@@ -14,7 +14,7 @@ namespace NVMathNet.Tensor;
 /// <list type="number">
 ///   <item><description>Construct with tensor descriptors.</description></item>
 ///   <item><description>Call <see cref="PlanAsync"/> to build the plan and select an algorithm.</description></item>
-///   <item><description>Call <see cref="ExecuteAsync"/> to perform the contraction.</description></item>
+///   <item><description>Call <see cref="ExecuteAsync(nint, nint, nint, nint, double, double, CancellationToken)"/> to perform the contraction.</description></item>
 ///   <item><description>Dispose to release CUDA resources.</description></item>
 /// </list>
 /// Computes: D[modeD] = alpha * A[modeA] * B[modeB] + beta * C[modeC]
@@ -223,9 +223,19 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
     /// Asynchronously performs D = alpha*A*B + beta*C.
     /// Completes when the GPU kernel finishes if <see cref="TensorContractionOptions.Blocking"/> is <c>true</c>.
     /// </summary>
-    public async Task ExecuteAsync(
+    public Task ExecuteAsync(
         nint pA, nint pB, nint pC, nint pD,
         double alpha = 1.0, double beta = 0.0,
+        CancellationToken ct = default) =>
+        ExecuteAsync(pA, pB, pC, pD, new Complex(alpha, 0), new Complex(beta, 0), ct);
+
+    /// <summary>
+    /// Asynchronously performs D = alpha*A*B + beta*C with complex scalars. A non-zero imaginary part requires a
+    /// complex data type (<see cref="TensorDataType.Complex64"/> or <see cref="TensorDataType.Complex128"/>).
+    /// </summary>
+    public async Task ExecuteAsync(
+        nint pA, nint pB, nint pC, nint pD,
+        Complex alpha, Complex beta,
         CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -244,7 +254,13 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
     /// <summary>Synchronously performs the tensor contraction.</summary>
     public void Execute(
         nint pA, nint pB, nint pC, nint pD,
-        double alpha = 1.0, double beta = 0.0)
+        double alpha = 1.0, double beta = 0.0) =>
+        Execute(pA, pB, pC, pD, new Complex(alpha, 0), new Complex(beta, 0));
+
+    /// <summary>Synchronously performs the tensor contraction with complex scalars.</summary>
+    public void Execute(
+        nint pA, nint pB, nint pC, nint pD,
+        Complex alpha, Complex beta)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_planned)
@@ -263,6 +279,13 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
     public Task ExecuteAsync<T>(
         DeviceBuffer<T> a, DeviceBuffer<T> b, DeviceBuffer<T> c, DeviceBuffer<T> d,
         double alpha = 1.0, double beta = 0.0,
+        CancellationToken ct = default) where T : unmanaged, INumberBase<T> =>
+        ExecuteAsync(a, b, c, d, new Complex(alpha, 0), new Complex(beta, 0), ct);
+
+    /// <inheritdoc cref="ExecuteAsync(nint, nint, nint, nint, Complex, Complex, CancellationToken)"/>
+    public Task ExecuteAsync<T>(
+        DeviceBuffer<T> a, DeviceBuffer<T> b, DeviceBuffer<T> c, DeviceBuffer<T> d,
+        Complex alpha, Complex beta,
         CancellationToken ct = default) where T : unmanaged, INumberBase<T>
     {
         ArgumentNullException.ThrowIfNull(a);
@@ -296,13 +319,14 @@ public sealed class TensorContraction : IAsyncDisposable, IDisposable
         _ => 1,
     };
 
-    private unsafe void RunContraction(nint pA, nint pB, nint pC, nint pD, double alpha, double beta)
+    private unsafe void RunContraction(nint pA, nint pB, nint pC, nint pD, Complex alpha, Complex beta)
     {
-        // cuTENSOR reads the scalars with the compute type (half, float or double).
+        // cuTENSOR reads the scalars with the compute type (half, float or double; complex for complex data).
         Span<byte> aStore = stackalloc byte[AlignedScalar.StorageSize];
         Span<byte> bStore = stackalloc byte[AlignedScalar.StorageSize];
-        byte* a = TensorScalars.Store(aStore, alpha, _computeDesc);
-        byte* b = TensorScalars.Store(bStore, beta, _computeDesc);
+        bool complexData = TensorScalars.IsComplex(_typeA);
+        byte* a = TensorScalars.Store(aStore, alpha, _computeDesc, complexData);
+        byte* b = TensorScalars.Store(bStore, beta, _computeDesc, complexData);
         CuTensorNative.Contract(
             _handle, _plan,
             a, (void*)pA, (void*)pB,

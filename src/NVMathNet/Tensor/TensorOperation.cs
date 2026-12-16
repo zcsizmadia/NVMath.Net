@@ -34,6 +34,9 @@ public abstract class TensorOperation : IAsyncDisposable, IDisposable
     /// <summary>The CUDA data type of all tensors.</summary>
     internal CudaDataType NativeType { get; }
 
+    /// <summary>Whether the tensors are complex, so scalars may have an imaginary part.</summary>
+    internal bool ComplexData => TensorScalars.IsComplex(NativeType);
+
     /// <summary>The execution plan; valid once <see cref="Build"/> has run.</summary>
     internal nint Plan => _plan;
 
@@ -228,24 +231,42 @@ public sealed class TensorPermutation : TensorOperation
     }
 
     /// <summary>Executes <c>B = alpha · opA(permute(A))</c> on device pointers.</summary>
-    public unsafe void Execute(nint pA, nint pB, double alpha = 1.0)
+    public void Execute(nint pA, nint pB, double alpha = 1.0) => Execute(pA, pB, new Complex(alpha, 0));
+
+    /// <summary>
+    /// Executes <c>B = alpha · opA(permute(A))</c> with a complex scalar; a non-zero imaginary part requires complex
+    /// tensors.
+    /// </summary>
+    public unsafe void Execute(nint pA, nint pB, Complex alpha)
     {
         ThrowIfDisposed();
         Span<byte> aStore = stackalloc byte[AlignedScalar.StorageSize];
-        byte* a = TensorScalars.Store(aStore, alpha, ComputeDesc);
+        byte* a = TensorScalars.Store(aStore, alpha, ComputeDesc, ComplexData);
         CuTensorNative.Permute(Handle, Plan, a, (void*)pA, (void*)pB, Stream.Handle);
         AfterLaunch();
     }
 
-    /// <summary>Asynchronous version of <see cref="Execute"/>; completes when the GPU work is done if <c>Blocking</c> is set.</summary>
+    /// <summary>Asynchronous version of <see cref="Execute(nint, nint, double)"/>; completes when the GPU work is done if <c>Blocking</c> is set.</summary>
     public Task ExecuteAsync(nint pA, nint pB, double alpha = 1.0, CancellationToken ct = default)
     {
         Execute(pA, pB, alpha);
         return Task.CompletedTask;
     }
 
-    /// <inheritdoc cref="Execute"/>
+    /// <summary>Asynchronous version of <see cref="Execute(nint, nint, Complex)"/>.</summary>
+    public Task ExecuteAsync(nint pA, nint pB, Complex alpha, CancellationToken ct = default)
+    {
+        Execute(pA, pB, alpha);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc cref="Execute(nint, nint, double)"/>
     public Task ExecuteAsync<T>(DeviceBuffer<T> a, DeviceBuffer<T> b, double alpha = 1.0, CancellationToken ct = default)
+        where T : unmanaged, INumberBase<T>
+        => ExecuteAsync(a.PointerAsInt, b.PointerAsInt, alpha, ct);
+
+    /// <inheritdoc cref="Execute(nint, nint, Complex)"/>
+    public Task ExecuteAsync<T>(DeviceBuffer<T> a, DeviceBuffer<T> b, Complex alpha, CancellationToken ct = default)
         where T : unmanaged, INumberBase<T>
         => ExecuteAsync(a.PointerAsInt, b.PointerAsInt, alpha, ct);
 }
@@ -308,28 +329,46 @@ public sealed class ElementwiseBinary : TensorOperation
     }
 
     /// <summary>Executes the operation on device pointers.</summary>
-    public unsafe void Execute(nint pA, nint pC, nint pD, double alpha = 1.0, double gamma = 1.0)
+    public void Execute(nint pA, nint pC, nint pD, double alpha = 1.0, double gamma = 1.0) =>
+        Execute(pA, pC, pD, new Complex(alpha, 0), new Complex(gamma, 0));
+
+    /// <summary>Executes the operation with complex scalars; a non-zero imaginary part requires complex tensors.</summary>
+    public unsafe void Execute(nint pA, nint pC, nint pD, Complex alpha, Complex gamma)
     {
         ThrowIfDisposed();
         Span<byte> aStore = stackalloc byte[AlignedScalar.StorageSize];
         Span<byte> gStore = stackalloc byte[AlignedScalar.StorageSize];
-        byte* a = TensorScalars.Store(aStore, alpha, ComputeDesc);
-        byte* g = TensorScalars.Store(gStore, gamma, ComputeDesc);
+        byte* a = TensorScalars.Store(aStore, alpha, ComputeDesc, ComplexData);
+        byte* g = TensorScalars.Store(gStore, gamma, ComputeDesc, ComplexData);
         CuTensorNative.ElementwiseBinaryExecute(Handle, Plan, a, (void*)pA, g, (void*)pC, (void*)pD, Stream.Handle);
         AfterLaunch();
     }
 
-    /// <summary>Asynchronous version of <see cref="Execute"/>.</summary>
+    /// <summary>Asynchronous version of <see cref="Execute(nint, nint, nint, double, double)"/>.</summary>
     public Task ExecuteAsync(nint pA, nint pC, nint pD, double alpha = 1.0, double gamma = 1.0, CancellationToken ct = default)
     {
         Execute(pA, pC, pD, alpha, gamma);
         return Task.CompletedTask;
     }
 
-    /// <inheritdoc cref="Execute"/>
+    /// <summary>Asynchronous version of <see cref="Execute(nint, nint, nint, Complex, Complex)"/>.</summary>
+    public Task ExecuteAsync(nint pA, nint pC, nint pD, Complex alpha, Complex gamma, CancellationToken ct = default)
+    {
+        Execute(pA, pC, pD, alpha, gamma);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc cref="Execute(nint, nint, nint, double, double)"/>
     public Task ExecuteAsync<T>(
         DeviceBuffer<T> a, DeviceBuffer<T> c, DeviceBuffer<T> d,
         double alpha = 1.0, double gamma = 1.0, CancellationToken ct = default)
+        where T : unmanaged, INumberBase<T>
+        => ExecuteAsync(a.PointerAsInt, c.PointerAsInt, d.PointerAsInt, alpha, gamma, ct);
+
+    /// <inheritdoc cref="Execute(nint, nint, nint, Complex, Complex)"/>
+    public Task ExecuteAsync<T>(
+        DeviceBuffer<T> a, DeviceBuffer<T> c, DeviceBuffer<T> d,
+        Complex alpha, Complex gamma, CancellationToken ct = default)
         where T : unmanaged, INumberBase<T>
         => ExecuteAsync(a.PointerAsInt, c.PointerAsInt, d.PointerAsInt, alpha, gamma, ct);
 }
@@ -392,13 +431,20 @@ public sealed class TensorReduction : TensorOperation
     /// Executes <c>D = alpha · reduce(A) + beta · C</c>. <paramref name="pC"/> and <paramref name="pD"/>
     /// may be the same pointer.
     /// </summary>
-    public unsafe void Execute(nint pA, nint pC, nint pD, double alpha = 1.0, double beta = 0.0)
+    public void Execute(nint pA, nint pC, nint pD, double alpha = 1.0, double beta = 0.0) =>
+        Execute(pA, pC, pD, new Complex(alpha, 0), new Complex(beta, 0));
+
+    /// <summary>
+    /// Executes <c>D = alpha · reduce(A) + beta · C</c> with complex scalars; a non-zero imaginary part requires
+    /// complex tensors.
+    /// </summary>
+    public unsafe void Execute(nint pA, nint pC, nint pD, Complex alpha, Complex beta)
     {
         ThrowIfDisposed();
         Span<byte> aStore = stackalloc byte[AlignedScalar.StorageSize];
         Span<byte> bStore = stackalloc byte[AlignedScalar.StorageSize];
-        byte* a = TensorScalars.Store(aStore, alpha, ComputeDesc);
-        byte* b = TensorScalars.Store(bStore, beta, ComputeDesc);
+        byte* a = TensorScalars.Store(aStore, alpha, ComputeDesc, ComplexData);
+        byte* b = TensorScalars.Store(bStore, beta, ComputeDesc, ComplexData);
         CuTensorNative.Reduce(Handle, Plan, a, (void*)pA, b, (void*)pC, (void*)pD,
             (void*)WorkspacePointer, WorkspaceSize, Stream.Handle);
         AfterLaunch();
@@ -411,8 +457,19 @@ public sealed class TensorReduction : TensorOperation
     public void ExecuteInPlace(nint pA, nint pD, double alpha = 1.0, double beta = 0.0) =>
         Execute(pA, pD, pD, alpha, beta);
 
+    /// <summary>Executes <c>D = alpha · reduce(A) + beta · D</c> in place with complex scalars.</summary>
+    public void ExecuteInPlace(nint pA, nint pD, Complex alpha, Complex beta) =>
+        Execute(pA, pD, pD, alpha, beta);
+
     /// <summary>Asynchronous version of <see cref="Execute(nint, nint, nint, double, double)"/>.</summary>
     public Task ExecuteAsync(nint pA, nint pC, nint pD, double alpha = 1.0, double beta = 0.0, CancellationToken ct = default)
+    {
+        Execute(pA, pC, pD, alpha, beta);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Asynchronous version of <see cref="Execute(nint, nint, nint, Complex, Complex)"/>.</summary>
+    public Task ExecuteAsync(nint pA, nint pC, nint pD, Complex alpha, Complex beta, CancellationToken ct = default)
     {
         Execute(pA, pC, pD, alpha, beta);
         return Task.CompletedTask;
@@ -421,6 +478,12 @@ public sealed class TensorReduction : TensorOperation
     /// <summary>Reduces A into D (<c>beta = 0</c> by default).</summary>
     public Task ExecuteAsync<T>(
         DeviceBuffer<T> a, DeviceBuffer<T> d, double alpha = 1.0, double beta = 0.0, CancellationToken ct = default)
+        where T : unmanaged, INumberBase<T>
+        => ExecuteAsync(a.PointerAsInt, d.PointerAsInt, d.PointerAsInt, alpha, beta, ct);
+
+    /// <summary>Reduces A into D with complex scalars.</summary>
+    public Task ExecuteAsync<T>(
+        DeviceBuffer<T> a, DeviceBuffer<T> d, Complex alpha, Complex beta, CancellationToken ct = default)
         where T : unmanaged, INumberBase<T>
         => ExecuteAsync(a.PointerAsInt, d.PointerAsInt, d.PointerAsInt, alpha, beta, ct);
 }

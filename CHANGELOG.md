@@ -25,6 +25,9 @@ Features and fixes mirrored from nvmath-python 0.9 / 1.0.
   private stream after waiting for the work queued on the caller's stream (#144).
 - **`TensorContractionOptions.StridesA` / `StridesB` / `StridesC`**: explicit tensor strides; `StridesC` sets the layout
   of the result (C and D), e.g. row-major or a slice of a larger tensor (`ContractionOptions.result_layout`, #145).
+- **Complex tensor scalars**: `Complex` overloads of `Execute`/`ExecuteAsync` for `TensorContraction`,
+  `ElementwiseTrinary`, `TensorPermutation`, `ElementwiseBinary` and `TensorReduction` (`ExecuteInPlace` too) for
+  `Complex64` and `Complex128` tensors; an imaginary part on real tensors throws `ArgumentException` (#131).
 
 ### Fixed
 
