@@ -36,6 +36,7 @@ Stateful cuFFT plan wrapper. Implements `IAsyncDisposable`, `IDisposable`.
 | `Task ExecuteAsync(FftDirection direction = Forward, CancellationToken ct = default)` | Executes the transform. |
 | `void Execute(FftDirection direction = Forward)` | Synchronous execution. |
 | `void ResetOperand(nint inputPtr, nint outputPtr)` | Changes data pointers without replanning. |
+| `void ReleaseOperands()` | Forgets the operand pointers and frees the C2R input copy while keeping the plan (`release_operands`). Repeated calls do nothing; executing without operands throws `InvalidOperationException`. |
 | `ulong WorkspaceSize` | cuFFT work-area size in bytes (0 before planning). |
 | `static ulong EstimateWorkspaceSize(long[] shape, int[]? axes = null, FftOptions? options = null, bool doublePrecision = false)` | Work-area size a plan for this problem would need, without allocating device memory (`nvmath.fft.estimate_workspace_size`). |
 | `Task SynchronizeAsync(CancellationToken ct = default)` | Synchronises the stream. |

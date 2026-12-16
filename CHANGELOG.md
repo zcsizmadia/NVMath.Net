@@ -18,9 +18,13 @@ Features and fixes mirrored from nvmath-python 0.9 / 1.0.
 - **`Fft.EstimateWorkspaceSize`** and **`Fft.WorkspaceSize`**: the cuFFT work-area size without allocating
   (`nvmath.fft.estimate_workspace_size`).
 - Interop: `CuSolverNative.Spotrs` / `Dpotrs` / `Zpotrs`, `CuBlasNative.MatmulAlgoCheck`, `CuBlasNative.LtGetVersion`.
+- **`Fft.ReleaseOperands`**: forgets the operand pointers and frees the C2R input copy while keeping the plan
+  (`release_operands`); repeated calls do nothing (#146).
 
 ### Fixed
 
+- **`Fft.Execute` without operands** passed null pointers to cuFFT, which could leave the CUDA context in a sticky
+  error state. It now throws `InvalidOperationException` (#146).
 - **Complex-to-real FFTs corrupted their input.** cuFFT may overwrite the input of an out-of-place C2R transform, so
   `Fft.IRFftAsync` modified the caller's half-spectrum and executing a C2R `Fft` plan twice on the same input gave wrong
   results. C2R plans now execute from a private copy of the input.
