@@ -6,8 +6,8 @@
 
   <ItemGroup>
     <PackageVersion Include="TUnit" Version="1.92.1" />
-    <PackageVersion Include="TUnit.Core" Version="1.92.1" />
-    <PackageVersion Include="TUnit.Assertions" Version="1.92.1" />
+    <PackageVersion Include="TUnit.Core" Version="1.95.8" />
+    <PackageVersion Include="TUnit.Assertions" Version="1.95.8" />
   </ItemGroup>
 
 </Project>
